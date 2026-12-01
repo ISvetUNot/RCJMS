@@ -59,10 +59,11 @@ public final class ThemeRenderer {
         return props;
     }
     public static Map<Integer, AffineTransform> worldsFrom(ThemeDoc doc, Map<Integer, Map<String, Object>> props) {
-        Map<Integer, ThemeObject> byId = new HashMap<>();
+        Map<Integer, ThemeObject> byId = new HashMap<>(doc.objects.size() * 2);
         for (ThemeObject themeObject : doc.objects) byId.put(themeObject.id, themeObject);
-        Map<Integer, AffineTransform> world = new HashMap<>();
-        for (ThemeObject themeObject : doc.objects) worldOf(byId, themeObject, props, world, new HashSet<>());
+        Map<Integer, AffineTransform> world = new HashMap<>(doc.objects.size() * 2);
+        Set<Integer> busy = new HashSet<>();
+        for (ThemeObject themeObject : doc.objects) { busy.clear(); worldOf(byId, themeObject, props, world, busy); }
         return world;
     }
     public static double[] tilt(Map<String, Object> p) {
@@ -207,14 +208,27 @@ public final class ThemeRenderer {
     //endregion
 
     //region Geometry and Hit Tests
-    public static List<double[]> points(Map<String, Object> p) {
-        List<double[]> out = new ArrayList<>();
-        for (String part : s(p, "points", "").trim().split("[\\s;]+")) {
+    private static final Map<String, double[][]> POINT_TEXT = new java.util.concurrent.ConcurrentHashMap<>();
+    private static double[][] parsePoints(String text) {
+        List<double[]> parsed = new ArrayList<>();
+        for (String part : text.trim().split("[\\s;]+")) {
             String[] xy = part.split(",");
             if (xy.length < 2) continue;
-            try { out.add(new double[]{Double.parseDouble(xy[0]), Double.parseDouble(xy[1])}); }
+            try { parsed.add(new double[]{Double.parseDouble(xy[0]), Double.parseDouble(xy[1])}); }
             catch (NumberFormatException _) { }
         }
+        return parsed.toArray(new double[0][]);
+    }
+    public static List<double[]> points(Map<String, Object> p) {
+        String text = s(p, "points", "");
+        double[][] base = POINT_TEXT.get(text);
+        if (base == null) {
+            base = parsePoints(text);
+            if (POINT_TEXT.size() > 512) POINT_TEXT.clear();
+            POINT_TEXT.put(text, base);
+        }
+        List<double[]> out = new ArrayList<>(base.length);
+        for (double[] point : base) out.add(new double[]{point[0], point[1]});
         for (int i = 0; i < out.size(); i++) {
             if (p.get("p" + i + "x") instanceof Number nx) out.get(i)[0] = nx.doubleValue();
             if (p.get("p" + i + "y") instanceof Number ny) out.get(i)[1] = ny.doubleValue();

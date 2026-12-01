@@ -97,7 +97,7 @@ final class UpdatePrompt extends JDialog {
     }
     private static Style loadStyle() {
         try {
-            Style theme = SaveData.load().theme;
+            Style theme = SaveData.loadSettings().theme;
             return theme == null ? Style.FLAT : theme;
         } catch (Exception exception) { return Style.FLAT; }
     }

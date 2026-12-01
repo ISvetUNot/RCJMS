@@ -1,14 +1,8 @@
 package Project.Helpers;
 
-import Project.Helpers.SaveData;
-
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * The settings of the game modules, stored in settings.prt with every other setting. Keys are written as
- * {@code module.setting}. A missing key gives the fallback the caller passes; nothing here throws.
- */
 public final class Settings {
     //region Variables
     private static final Map<String, String> VALUES = new LinkedHashMap<>();
@@ -36,7 +30,6 @@ public final class Settings {
     //endregion
 
     //region Writing
-    /** Stores a value and writes settings.prt at once. */
     public static synchronized void set(String key, String value) {
         ensureLoaded();
         VALUES.put(key, String.valueOf(value));
@@ -49,7 +42,7 @@ public final class Settings {
     private static void ensureLoaded() {
         if (loaded) return;
         loaded = true;
-        VALUES.putAll(SaveData.load().modules);
+        VALUES.putAll(SaveData.loadSettings().modules);
     }
     //endregion
 }

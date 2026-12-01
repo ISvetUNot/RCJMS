@@ -14,6 +14,7 @@ public final class FilterModule implements GameModule {
     //region Variables
     private static final String SETTING = "filters.current";
     private static final String NONE = "none";
+    private static final long PARALLEL_MIN_PIXELS = 160_000;
     private final List<Filter> filters = FilterRegistry.create();
     private Filter current;
     private String loadedId = NONE;
@@ -55,7 +56,14 @@ public final class FilterModule implements GameModule {
     //region Painting
     @Override public void postProcess(GameContext context, int[] pixels, int width, int height) {
         syncWithSettings();
-        if (current != null) current.apply(pixels, width, height, context.elapsedSeconds());
+        Filter filter = current;
+        if (filter == null) return;
+        double time = context.elapsedSeconds();
+        if (!filter.rowIndependent() || (long) width * height < PARALLEL_MIN_PIXELS) { filter.apply(pixels, width, height, time); return; }
+        filter.prepare(pixels, width, height, time);
+        int bands = Math.min(height, Math.max(2, Runtime.getRuntime().availableProcessors() * 2));
+        java.util.stream.IntStream.range(0, bands).parallel().forEach(band ->
+                filter.applyRows(pixels, width, height, time, (int) ((long) height * band / bands), (int) ((long) height * (band + 1) / bands)));
     }
     private void syncWithSettings() {
         String id = Settings.getString(SETTING, NONE);

@@ -7,7 +7,6 @@ import Project.StyleUI.*;
 import javax.imageio.ImageIO;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
-import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.*;
 import java.awt.event.*;
 import java.awt.geom.RoundRectangle2D;
@@ -25,6 +24,7 @@ public class TextureEditorView extends JPanel {
     private static final int ABSOLUTE_MAX_TEXTURE_DIMENSION = 4096;
     private static final int[] PRESETS = {8, 16, 32, 64};
     private static final int MIN_TOOL_SIZE = 1, MAX_TOOL_SIZE = 16, MAX_HISTORY = 40;
+    private static final long HISTORY_ANIMATION_BUDGET = 1L << 30, HEAVY_WEIGHT = 64L << 20;
     private static final int LEFT_WIDTH = 168, RIGHT_WIDTH = 216;
     //endregion
     //region Colors
@@ -36,14 +36,20 @@ public class TextureEditorView extends JPanel {
     private static final int SAVED_EMPTY_COLOR = 0xFFFFFF;
     //endregion
     //region File Format
-    private static final int TEXTURE_FILE_MAGIC = 0x52435458;
+    static final int TEXTURE_FILE_MAGIC = 0x52435458;
     //RCTX Extension Token
     private static final int TEXTURE_FORMAT_VERSION = 2;
     private static final int RCTX_PIXEL_RGB888 = 0, RCTX_PIXEL_PALETTE8 = 1, RCTX_FLAG_DEFLATE = 1;
     //endregion
     //region Editor State
     private static final String[] MODE_KEYS = {"te.walls", "te.floor", "te.ceiling", "te.finish"};
+    private static final String[] FILE_NAMES = {"walls", "floor", "ceiling", "finish"};   // slot files and the suggested PNG name
     private final int[][][] textures = {{{ORIGINAL_WALL_COLOR}}, {{ORIGINAL_FLOOR_COLOR}}, {{ORIGINAL_CEILING_COLOR}}, {{ORIGINAL_FINISH_COLOR}}};
+    private final TextureAnimation[] animations = new TextureAnimation[4];
+    private final TextureAnimation[] animationsOnDisk = new TextureAnimation[4];
+    private final int[] shownFrame = new int[4];
+    private final long animationStartNanos = System.nanoTime();
+    private javax.swing.Timer animationTimer;
     private final BufferedImage[] images = new BufferedImage[4];
     private final boolean[] imageDirty = {true, true, true, true};
     private TextureMode mode = TextureMode.WALLS;
@@ -79,6 +85,9 @@ public class TextureEditorView extends JPanel {
     private final StyledTextField widthField = new StyledTextField(currentStyle, "1");
     private final StyledTextField heightField = new StyledTextField(currentStyle, "1");
     private final TilePreview preview = new TilePreview();
+    private final SlotStrip slotStrip = new SlotStrip(this::onSlotClicked);
+    private final WeightBar weightBar = new WeightBar();
+    private TextureMode slotsShownFor;
     //endregion
     //endregion
 
@@ -93,30 +102,42 @@ public class TextureEditorView extends JPanel {
         add(buildStatusBar(), BorderLayout.SOUTH);
         setupKeyBinds();
 
+        animationTimer = new javax.swing.Timer(40, _ -> tickAnimation());
         loadTexturesFromTmp();
         colorPicker.setColor(ORIGINAL_WALL_COLOR, true);
         selectTool(Tool.BRUSH);
         showMode(TextureMode.WALLS);
     }
+    @Override public void addNotify() { super.addNotify(); animationTimer.start(); }
+    @Override public void removeNotify() { animationTimer.stop(); super.removeNotify(); }
     //endregion
 
     //region Texture Files
     public void saveTexturesToTmp() throws IOException {
         Files.createDirectories(AppPaths.DATA_DIR);
 
-        writeTexture(AppPaths.WALL_TEXTURE_FILE, textures[0]);
-        writeTexture(AppPaths.FLOOR_TEXTURE_FILE, textures[1]);
-        writeTexture(AppPaths.CEILING_TEXTURE_FILE, textures[2]);
-        writeTexture(AppPaths.FINISH_TEXTURE_FILE, textures[3]);
+        writeMode(AppPaths.WALL_TEXTURE_FILE, 0);
+        writeMode(AppPaths.FLOOR_TEXTURE_FILE, 1);
+        writeMode(AppPaths.CEILING_TEXTURE_FILE, 2);
+        writeMode(AppPaths.FINISH_TEXTURE_FILE, 3);
+    }
+    private void writeMode(Path file, int m) throws IOException {
+        TextureAnimation animation = animations[m];
+        if (animation == null) { writeTexture(file, textures[m]); animationsOnDisk[m] = null; return; }
+        if (animation != animationsOnDisk[m] || !Files.isRegularFile(file)) { animation.write(file); animationsOnDisk[m] = animation; }
     }
     public void loadTexturesFromTmp() throws IOException {
         Path[] files = {AppPaths.WALL_TEXTURE_FILE, AppPaths.FLOOR_TEXTURE_FILE, AppPaths.CEILING_TEXTURE_FILE, AppPaths.FINISH_TEXTURE_FILE};
         for (int i = 0; i < files.length; i++) {
             int maxHeight = i == TextureMode.FINISH.ordinal() ? MAX_FINISH_HEIGHT : MAX_TEXTURE_SIZE;
-            int[][] loaded = readTexture(files[i], MAX_TEXTURE_SIZE, maxHeight);
+            TextureAnimation file = TextureAnimation.read(files[i], MAX_TEXTURE_SIZE, maxHeight);
+            int[][] loaded = file.frame(0).toMatrix();
             if (!isValidTexture(loaded)) continue;
             int[] size = sizeOf(loaded, maxHeight);
             textures[i] = normalizeTexture(loaded, size[0], size[1]);
+            animations[i] = file.animated() ? file : null;
+            animationsOnDisk[i] = animations[i];
+            shownFrame[i] = 0;
         }
         Arrays.fill(imageDirty, true);
         undoHistory.clear();
@@ -136,6 +157,7 @@ public class TextureEditorView extends JPanel {
             if (magic != TEXTURE_FILE_MAGIC) throw new IOException("Invalid RCTX file (bad signature): " + file);
 
             int version = in.readUnsignedByte();
+            if (version == TextureAnimation.VERSION) return TextureAnimation.readFirstFrame(file, maxWidth, maxHeight);
             if (version != TEXTURE_FORMAT_VERSION) throw new IOException("Unsupported RCTX version " + version + ": " + file);
 
             int width = in.readUnsignedShort();
@@ -257,8 +279,9 @@ public class TextureEditorView extends JPanel {
         int answer = ask(this, currentStyle, "confirm_title", fmt("te.reset_confirm", L(MODE_KEYS[mode.ordinal()])), 1, "te.reset_yes", "cancel");
         if (answer != 0) return;
         int m = mode.ordinal();
-        pushUndo(new Snapshot(m, copyTexture(textures[m])));
+        pushUndo(snapshotOf(m));
         int original = getOriginalColorForMode(mode);
+        animations[m] = null;
         textures[m] = new int[][]{{original}};
         imageDirty[m] = true;
         dirty = true;
@@ -309,11 +332,12 @@ public class TextureEditorView extends JPanel {
     //region Texture Size
     private void setTextureSize(int newWidth, int newHeight) {
         int m = mode.ordinal();
+        if (animations[m] != null) { hintBar.flash(Tone.WARN, L("te.animated_readonly")); refreshAll(); return; }
         newWidth = Math.clamp(newWidth, MIN_TEXTURE_SIZE, MAX_TEXTURE_SIZE);
         newHeight = Math.clamp(newHeight, MIN_TEXTURE_SIZE, maxHeightForMode(mode));
         int[][] old = textures[m];
         if (newWidth == old[0].length && newHeight == old.length) { refreshAll(); return; }
-        pushUndo(new Snapshot(m, copyTexture(old)));
+        pushUndo(snapshotOf(m));
         textures[m] = resizePreservingData(old, newWidth, newHeight);
         imageDirty[m] = true;
         dirty = true;
@@ -350,10 +374,15 @@ public class TextureEditorView extends JPanel {
         File chosen = ImagePicker.choose(this, currentStyle);
         if (chosen == null) return;
         try {
+            if (GifFrames.isGif(chosen)) {
+                GifFrames.Info info = GifFrames.probe(chosen);
+                if (info.frames() > 1) { importGif(chosen, info); return; }
+            }
             BufferedImage source = ImageLoader.read(chosen);
             BufferedImage fitted = fitImageToBounds(source, maxHeightForMode(mode));
             int m = mode.ordinal();
-            pushUndo(new Snapshot(m, copyTexture(textures[m])));
+            pushUndo(snapshotOf(m));
+            animations[m] = null;
             textures[m] = imageToTexture(fitted);
             imageDirty[m] = true;
             dirty = true;
@@ -362,6 +391,30 @@ public class TextureEditorView extends JPanel {
             hintBar.flash(Tone.OK, fmt("te.imported", fitted.getWidth(), fitted.getHeight()));
         }
         catch (IOException exception) { inform(this, currentStyle, "te.import_error", L("te.could_not_import") + ":\n" + exception.getMessage()); }
+    }
+    private void importGif(File file, GifFrames.Info info) throws IOException {
+        int m = mode.ordinal();
+        int[] size = GifFrames.fit(info.width(), info.height(), MAX_TEXTURE_SIZE, maxHeightForMode(mode));
+        int step = GifImportDialog.show(this, currentStyle, info, size[0], size[1]);
+        if (step == 0) return;
+        TextureAnimation animation;
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+        try { animation = GifFrames.decode(file, step, size[0], size[1]); }
+        catch (OutOfMemoryError exception) { throw new IOException(L("gif.no_memory")); }
+        finally { setCursor(Cursor.getDefaultCursor()); }
+        applyImportedAnimation(animation);
+    }
+    private void applyImportedAnimation(TextureAnimation animation) {
+        int m = mode.ordinal();
+        pushUndo(snapshotOf(m));
+        animations[m] = animation;
+        shownFrame[m] = 0;
+        textures[m] = animation.frame(0).toMatrix();
+        imageDirty[m] = true;
+        dirty = true;
+        canvas.setGrid(animation.width(), animation.height());
+        refreshAll();
+        hintBar.flash(Tone.OK, fmt("te.imported_gif", animation.frameCount(), animation.width(), animation.height()));
     }
     private BufferedImage fitImageToBounds(BufferedImage source, int maxHeight) {
         int width = source.getWidth(), height = source.getHeight();
@@ -396,7 +449,11 @@ public class TextureEditorView extends JPanel {
         if (img == null || img.getWidth() != w || img.getHeight() != h) { img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB); images[m] = img; imageDirty[m] = true; }
         if (imageDirty[m]) {
             int[] data = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) data[y * w + x] = t[y][x] == EMPTY_COLOR ? SAVED_EMPTY_COLOR : t[y][x] & 0xFFFFFF;
+            if (animations[m] != null) {
+                int[] frame = animations[m].frame(shownFrame[m]).pixels();
+                for (int i = 0; i < data.length; i++) data[i] = frame[i] & 0xFFFFFF;
+            }
+            else for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) data[y * w + x] = t[y][x] == EMPTY_COLOR ? SAVED_EMPTY_COLOR : t[y][x] & 0xFFFFFF;
             imageDirty[m] = false;
         }
         return img;
@@ -418,6 +475,8 @@ public class TextureEditorView extends JPanel {
 
         ToolButton importButton = new ToolButton(currentStyle, ToolButton.Layout.ROW, Glyph.IMPORT, "te.import_short").tip("te.import_hint", null).size(140, 36);
         importButton.onClick(this::importImage);
+        ToolButton exportButton = new ToolButton(currentStyle, ToolButton.Layout.ROW, Glyph.SAVE, "te.export_short").tip("te.export_hint", "Ctrl+E").size(140, 36);
+        exportButton.onClick(this::exportPng);
         ToolButton saveButton = new ToolButton(currentStyle, ToolButton.Layout.ROW, Glyph.SAVE, "save").tip("te.save_hint", "Ctrl+S").accent(new Color(46, 150, 96)).size(120, 36);
         saveButton.onClick(this::saveWithDialog);
         ToolButton helpButton = new ToolButton(currentStyle, ToolButton.Layout.ICON, Glyph.HELP, null).tip("help", "F1").size(36, 36);
@@ -430,6 +489,7 @@ public class TextureEditorView extends JPanel {
         right.add(undoButton);
         right.add(redoButton);
         right.add(importButton);
+        right.add(exportButton);
         right.add(helpButton);
         right.add(saveButton);
 
@@ -560,6 +620,10 @@ public class TextureEditorView extends JPanel {
         color.put(colorPicker, 0);
         column.put(color, 0);
         colorPicker.addColorListener(_ -> canvas.repaint());
+
+        Card slots = new Card("te.slots");
+        slots.put(slotStrip, 0);
+        column.put(slots, 8);
         return column;
     }
     private JComponent buildStatusBar() {
@@ -570,12 +634,16 @@ public class TextureEditorView extends JPanel {
         east.setOpaque(false);
         east.add(hoverText, BorderLayout.WEST);
         east.add(zoomBar(currentStyle, canvas), BorderLayout.CENTER);
+        JPanel tail = new JPanel(new BorderLayout(14, 0));
+        tail.setOpaque(false);
+        tail.add(weightBar, BorderLayout.WEST);
+        tail.add(east, BorderLayout.CENTER);
         bar.add(hintBar, BorderLayout.CENTER);
-        bar.add(east, BorderLayout.EAST);
+        bar.add(tail, BorderLayout.EAST);
         canvas.addViewListener(this::updateHover);
         return bar;
     }
-    private Style loadTheme() { return SaveData.load().theme; }
+    private Style loadTheme() { return SaveData.loadSettings().theme; }
     //endregion
 
     //region Modes and Tools
@@ -600,7 +668,8 @@ public class TextureEditorView extends JPanel {
     }
     private void updateHint() {
         int[][] t = textures[mode.ordinal()];
-        if (t.length * t[0].length == 1) hintBar.setHint(L("te.hint_flat"));
+        if (animations[mode.ordinal()] != null) hintBar.setHint(fmt("te.hint_animated", animations[mode.ordinal()].frameCount()));
+        else if (t.length * t[0].length == 1) hintBar.setHint(L("te.hint_flat"));
         else hintBar.setHint(L(switch (currentTool) { case BRUSH -> "te.hint_brush"; case ERASER -> "te.hint_eraser"; case FILL -> "te.hint_fill"; case PICK -> "te.hint_pick"; }));
     }
     public enum TextureMode {WALLS, FLOOR, CEILING, FINISH}
@@ -609,6 +678,7 @@ public class TextureEditorView extends JPanel {
 
     //region Refresh
     private void refreshAll() {
+        if (slotsShownFor != mode) { slotsShownFor = mode; refreshSlots(); }
         int[][] t = textures[mode.ordinal()];
         updatingControls = true;
         widthField.setText(String.valueOf(t[0].length));
@@ -623,14 +693,28 @@ public class TextureEditorView extends JPanel {
         updateHint();
         updateHover();
         for (ModeTab tab : tabs) tab.repaint();
+        weightBar.refresh();
         preview.repaint();
         canvas.repaint();
+    }
+    private void tickAnimation() {
+        if (!isShowing()) return;
+        long elapsed = (System.nanoTime() - animationStartNanos) / 1_000_000L;
+        for (int m = 0; m < animations.length; m++) {
+            if (animations[m] == null) continue;
+            int index = animations[m].indexAt(elapsed);
+            if (index == shownFrame[m]) continue;
+            shownFrame[m] = index;
+            imageDirty[m] = true;
+            tabs[m].repaint();
+            if (m == mode.ordinal()) { canvas.repaint(); preview.repaint(); }
+        }
     }
     private void updateHover() {
         int x = canvas.getHoverX(), y = canvas.getHoverY();
         int[][] t = textures[mode.ordinal()];
         if (x < 0 || y < 0 || x >= t[0].length || y >= t.length) { hoverText.setRaw(""); return; }
-        hoverText.setRaw(String.format("x %d  y %d   #%06X", x, y, t[y][x] == EMPTY_COLOR ? SAVED_EMPTY_COLOR : t[y][x] & 0xFFFFFF));
+        hoverText.setRaw(String.format("x %d  y %d   #%06X", x, y, colorAt(mode.ordinal(), x, y)));
     }
     private void refreshAfterEdit() {
         undoButton.setEnabled(!undoHistory.isEmpty());
@@ -651,7 +735,7 @@ public class TextureEditorView extends JPanel {
 
     //region Editing
     private void beginStroke() {
-        strokeSnapshot = new Snapshot(mode.ordinal(), copyTexture(textures[mode.ordinal()]));
+        strokeSnapshot = snapshotOf(mode.ordinal());
         strokePushed = false;
     }
     private void touch() {
@@ -689,38 +773,153 @@ public class TextureEditorView extends JPanel {
     private void pickColor(int x, int y) {
         int[][] t = textures[mode.ordinal()];
         if (x < 0 || y < 0 || x >= t[0].length || y >= t.length) return;
-        colorPicker.setColor(t[y][x] == EMPTY_COLOR ? SAVED_EMPTY_COLOR : t[y][x], true);
+        colorPicker.setColor(colorAt(mode.ordinal(), x, y), true);
+    }
+    private int colorAt(int m, int x, int y) {
+        if (animations[m] != null) {
+            RuntimeTexture frame = animations[m].frame(shownFrame[m]);
+            return frame.pixels()[y * frame.width() + x] & 0xFFFFFF;
+        }
+        int color = textures[m][y][x];
+        return color == EMPTY_COLOR ? SAVED_EMPTY_COLOR : color;
     }
     //endregion
 
     //region History
+    private Snapshot snapshotOf(int m) { return new Snapshot(m, copyTexture(textures[m]), animations[m]); }
     private void pushUndo(Snapshot snapshot) {
         undoHistory.push(snapshot);
         while (undoHistory.size() > MAX_HISTORY) undoHistory.removeLast();
         redoHistory.clear();
+        trimAnimationHistory();
+    }
+    private void trimAnimationHistory() {
+        while (!undoHistory.isEmpty()) {
+            Set<TextureAnimation> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            long total = 0;
+            for (Snapshot entry : undoHistory) if (entry.animation != null && seen.add(entry.animation)) total += entry.animation.weightBytes();
+            for (Snapshot entry : redoHistory) if (entry.animation != null && seen.add(entry.animation)) total += entry.animation.weightBytes();
+            if (total <= HISTORY_ANIMATION_BUDGET) return;
+            undoHistory.removeLast();
+        }
     }
     private void undo() {
         if (undoHistory.isEmpty()) return;
         Snapshot snapshot = undoHistory.pop();
-        redoHistory.push(new Snapshot(snapshot.mode, copyTexture(textures[snapshot.mode])));
+        redoHistory.push(snapshotOf(snapshot.mode));
         restore(snapshot);
     }
     private void redo() {
         if (redoHistory.isEmpty()) return;
         Snapshot snapshot = redoHistory.pop();
-        undoHistory.push(new Snapshot(snapshot.mode, copyTexture(textures[snapshot.mode])));
+        undoHistory.push(snapshotOf(snapshot.mode));
         restore(snapshot);
     }
     private void restore(Snapshot snapshot) {
         textures[snapshot.mode] = copyTexture(snapshot.data);
+        animations[snapshot.mode] = snapshot.animation;
+        shownFrame[snapshot.mode] = 0;
         imageDirty[snapshot.mode] = true;
         dirty = true;
         mode = TextureMode.values()[snapshot.mode];
         canvas.setGrid(textures[snapshot.mode][0].length, textures[snapshot.mode].length);
         refreshAll();
     }
-    private record Snapshot(int mode, int[][] data) {
+    private record Snapshot(int mode, int[][] data, TextureAnimation animation) {
 
+    }
+    //endregion
+
+    //region PNG Export
+    private void exportPng() {
+        int m = mode.ordinal();
+        File chosen = ImagePicker.save(this, currentStyle, FILE_NAMES[m] + ".png");
+        if (chosen == null) return;
+        try {
+            BufferedImage picture = image(m);
+            if (animations[m] != null) {   // an animation is exported as its first frame
+                RuntimeTexture first = animations[m].frame(0);
+                picture = new BufferedImage(first.width(), first.height(), BufferedImage.TYPE_INT_RGB);
+                picture.setRGB(0, 0, first.width(), first.height(), first.pixels(), 0, first.width());
+            }
+            if (!ImageIO.write(picture, "png", chosen)) throw new IOException("No PNG writer available");
+            hintBar.flash(Tone.OK, fmt(animations[m] != null ? "te.exported_first" : "te.exported", chosen.getName()));
+        }
+        catch (IOException exception) { inform(this, currentStyle, "te.export_error", L("te.could_not_export") + ":\n" + exception.getMessage()); }
+    }
+    //endregion
+
+    //region Slots
+    private static Path slotFile(int modeIndex, int slot) { return AppPaths.TEXTURE_SLOTS_DIR.resolve(FILE_NAMES[modeIndex] + "_" + (slot + 1) + ".rctx"); }
+    private void refreshSlots() {
+        int m = mode.ordinal();
+        for (int slot = 0; slot < SlotStrip.COUNT; slot++) {
+            slotStrip.setThumb(slot, readSlotThumbnail(m, slot));
+            slotStrip.setAnimated(slot, TextureAnimation.isAnimatedFile(slotFile(m, slot)));
+        }
+    }
+    private BufferedImage readSlotThumbnail(int m, int slot) {
+        Path file = slotFile(m, slot);
+        if (!Files.isRegularFile(file)) return null;
+        try {
+            int[][] saved = readTexture(file, MAX_TEXTURE_SIZE, maxHeightForMode(TextureMode.values()[m]));
+            if (!isValidTexture(saved)) return null;
+            BufferedImage thumbnail = new BufferedImage(saved[0].length, saved.length, BufferedImage.TYPE_INT_RGB);
+            for (int y = 0; y < saved.length; y++) for (int x = 0; x < saved[0].length; x++) thumbnail.setRGB(x, y, saved[y][x] & 0xFFFFFF);
+            return thumbnail;
+        }
+        catch (IOException exception) { Log.debug(exception); return null; }
+    }
+    private void onSlotClicked(int slot) {
+        int m = mode.ordinal();
+        String name = L(MODE_KEYS[m]);
+        if (!Files.isRegularFile(slotFile(m, slot))) {
+            if (ask(this, currentStyle, "slot.title", fmt("slot.save_empty_texture", slot + 1, name), 0, "slot.save", "cancel") == 0) saveToSlot(m, slot);
+            return;
+        }
+        switch (ask(this, currentStyle, "slot.title", fmt("slot.filled_texture", slot + 1, name), 0, "slot.load", "slot.overwrite", "slot.clear", "cancel")) {
+            case 0 -> loadFromSlot(m, slot);
+            case 1 -> saveToSlot(m, slot);
+            case 2 -> clearSlot(m, slot);
+            default -> { }
+        }
+    }
+    private void saveToSlot(int m, int slot) {
+        try {
+            Files.createDirectories(AppPaths.TEXTURE_SLOTS_DIR);
+            if (animations[m] != null) animations[m].write(slotFile(m, slot));
+            else writeTexture(slotFile(m, slot), textures[m]);
+            refreshSlots();
+            hintBar.flash(Tone.OK, fmt("slot.saved", slot + 1));
+        }
+        catch (IOException exception) { inform(this, currentStyle, "slot.error_title", L("slot.could_not_save") + ":\n" + exception.getMessage()); }
+    }
+    private void loadFromSlot(int m, int slot) {
+        try {
+            int maxHeight = maxHeightForMode(TextureMode.values()[m]);
+            TextureAnimation file = TextureAnimation.read(slotFile(m, slot), MAX_TEXTURE_SIZE, maxHeight);
+            int[][] saved = file.frame(0).toMatrix();
+            if (!isValidTexture(saved)) throw new IOException(L("slot.invalid"));
+            int[] size = sizeOf(saved, maxHeight);
+            pushUndo(snapshotOf(m));
+            animations[m] = file.animated() ? file : null;
+            shownFrame[m] = 0;
+            textures[m] = normalizeTexture(saved, size[0], size[1]);
+            imageDirty[m] = true;
+            dirty = true;
+            canvas.setGrid(size[0], size[1]);
+            refreshAll();
+            hintBar.flash(Tone.OK, fmt("slot.loaded", slot + 1));
+        }
+        catch (IOException exception) { inform(this, currentStyle, "slot.error_title", L("slot.could_not_load") + ":\n" + exception.getMessage()); }
+    }
+    private void clearSlot(int m, int slot) {
+        try {
+            Files.deleteIfExists(slotFile(m, slot));
+            refreshSlots();
+            hintBar.flash(Tone.OK, fmt("slot.cleared", slot + 1));
+        }
+        catch (IOException exception) { inform(this, currentStyle, "slot.error_title", L("slot.could_not_clear") + ":\n" + exception.getMessage()); }
     }
     //endregion
 
@@ -754,6 +953,7 @@ public class TextureEditorView extends JPanel {
         bindKey(inputMap, actionMap, KeyStroke.getKeyStroke(KeyEvent.VK_Y, InputEvent.CTRL_DOWN_MASK), "redo", this::redo);
         bindKey(inputMap, actionMap, KeyStroke.getKeyStroke(KeyEvent.VK_Z, InputEvent.CTRL_DOWN_MASK | InputEvent.SHIFT_DOWN_MASK), "redo2", this::redo);
         bindKey(inputMap, actionMap, KeyStroke.getKeyStroke(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK), "save", this::saveWithDialog);
+        bindKey(inputMap, actionMap, KeyStroke.getKeyStroke(KeyEvent.VK_E, InputEvent.CTRL_DOWN_MASK), "exportPng", this::exportPng);
         bindKey(inputMap, actionMap, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "exitEditor", this::exitToMainMenu);
         bindKey(inputMap, actionMap, KeyStroke.getKeyStroke(KeyEvent.VK_F1, 0), "help", this::showHelp);
         bindHotkey(inputMap, actionMap, KeyEvent.VK_1, () -> setMode(TextureMode.WALLS));
@@ -781,6 +981,35 @@ public class TextureEditorView extends JPanel {
     //endregion
 
     //region Components
+    private final class WeightBar extends JComponent {
+        WeightBar() { setToolTipText(L("te.weight_tip")); }
+
+        private long weight(int m) { return animations[m] != null ? animations[m].weightBytes() : (long) textures[m].length * textures[m][0].length * 4L; }
+        private String label(int m) {
+            String frames = animations[m] != null ? " · " + animations[m].frameCount() + " " + L("te.frames_short") : "";
+            return L(MODE_KEYS[m]) + " " + GifImportDialog.formatBytes(weight(m)) + frames;
+        }
+        void refresh() { revalidate(); repaint(); }
+        @Override public Dimension getPreferredSize() {
+            FontMetrics metrics = getFontMetrics(font(12f, true));
+            int width = 0;
+            for (int m = 0; m < 4; m++) width += metrics.stringWidth(label(m)) + (m < 3 ? metrics.stringWidth("   ") : 0);
+            return new Dimension(width + 4, 28);
+        }
+        @Override protected void paintComponent(Graphics graphics) {
+            Graphics2D g2d = smooth(graphics);
+            FontMetrics metrics = g2d.getFontMetrics(font(12f, true));
+            int x = 0, baseline = (getHeight() + metrics.getAscent() - metrics.getDescent()) / 2;
+            for (int m = 0; m < 4; m++) {
+                g2d.setFont(font(12f, m == mode.ordinal()));
+                g2d.setColor(weight(m) > HEAVY_WEIGHT ? WARN : m == mode.ordinal() ? TEXT : MUTED);
+                String text = label(m);
+                g2d.drawString(text, x, baseline);
+                x += g2d.getFontMetrics().stringWidth(text) + metrics.stringWidth("   ");
+            }
+            g2d.dispose();
+        }
+    }
     private final class ModeTab extends JComponent {
         private final TextureMode tabMode;
         private boolean selected, hover;
@@ -822,7 +1051,8 @@ public class TextureEditorView extends JPanel {
             g2d.drawString(ellipsize(L(MODE_KEYS[tabMode.ordinal()]), fontMetrics, tw), tx, h / 2 - 1);
             g2d.setFont(font(11f, false));
             g2d.setColor(selected ? new Color(225, 235, 255) : MUTED);
-            g2d.drawString(t[0].length + " × " + t.length, tx, h / 2 + 14);
+            TextureAnimation animation = animations[tabMode.ordinal()];
+            g2d.drawString(t[0].length + " × " + t.length + (animation == null ? "" : " · " + animation.frameCount() + " " + L("te.frames_short")), tx, h / 2 + 14);
             g2d.dispose();
         }
     }
@@ -879,6 +1109,7 @@ public class TextureEditorView extends JPanel {
             boolean right = SwingUtilities.isRightMouseButton(mouseEvent);
             if (mouseEvent.isAltDown() && !right) { pickColor(x, y); return; }
             Tool tool = right ? Tool.ERASER : currentTool;
+            if (animations[mode.ordinal()] != null && tool != Tool.PICK) { hintBar.flash(Tone.WARN, L("te.animated_readonly")); return; }
             switch (tool) {
                 case BRUSH, ERASER -> {
                     beginStroke();

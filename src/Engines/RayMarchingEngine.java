@@ -121,7 +121,7 @@ public final class RayMarchingEngine  implements RenderEngine {
             renderFrame.wallTopCache = new int[screenWidth]; renderFrame.wallBottomCache = new int[screenWidth];
             renderFrame.portalFloorEdgeCache = new double[screenWidth]; renderFrame.portalCeilEdgeCache = new double[screenWidth];
         }
-        if (renderFrame.rowInvACache == null || renderFrame.rowInvACache.length != screenHeight) renderFrame.rowInvACache = new double[screenHeight]; renderFrame.rowZACache = new double[screenHeight];
+        if (renderFrame.rowInvACache == null || renderFrame.rowInvACache.length != screenHeight || renderFrame.rowZACache == null || renderFrame.rowZACache.length != screenHeight) { renderFrame.rowInvACache = new double[screenHeight]; renderFrame.rowZACache = new double[screenHeight]; }
     }
     private static void fillRowCaches(RenderFrame renderFrame, double focal, double halfHeight, double pitchSin, double pitchCos) {
         final int screenHeight = renderFrame.renderHeight;
@@ -274,7 +274,7 @@ public final class RayMarchingEngine  implements RenderEngine {
         double prevWall = Double.POSITIVE_INFINITY;
         int i = 0;
         for (; i < maxSteps && dist < RayMarchingEngine.RM_MAX_DISTANCE; i++) {
-            int cx = (int) Math.floor(x), cy = (int) Math.floor(y);
+            int cx = x < 0 ? -1 : (int) x, cy = y < 0 ? -1 : (int) y;
             if (cx < 0 || cy < 0 || cx >= map[0].length || cy >= map.length) return;
             if (map[cy][cx] == MazeGenerator.PORTAL) {
                 storeMarch(rayState, x, y, z, dx, dy, dz, dist);
@@ -313,7 +313,7 @@ public final class RayMarchingEngine  implements RenderEngine {
                 return;
             }
             double dFinishBox = field.hasFinish ? Math.sqrt(dFinish * dFinish + Math.max(0.0, z - 0.5) * Math.max(0.0, z - 0.5)) : Double.MAX_VALUE;
-            double distance = Math.min(Math.min(dWall, dFinishBox), Math.min(z, 1.0 - z));
+            double distance = Math.min(dWall, dFinishBox);
             double step = Math.clamp(distance * RM_STEP_SCALE, RM_MIN_STEP, 0.5);
             if (field.hasPortals) step = Math.min(step, portalStepLimit(map, x, y, dx, dy) + 1e-7);
             if (dWall < RM_HIT) step = Math.max(step, 4 * RM_HIT);
@@ -518,9 +518,10 @@ public final class RayMarchingEngine  implements RenderEngine {
     }
     private static double hypPerceivedOf(RayState rayState) { return HyperbolicMath.hyperbolicDistance(rayState.dist * rayState.invL, cfgCurvature); }
     private static double[] hypPixelRay(double cx, double py, double dirX, double dirY, double focal, double horizon) {
-        double rdX = dirX - dirY * HYP_PLANE_LENGTH * cx, rdY = dirY + dirX * HYP_PLANE_LENGTH * cx;
+        final double plane = Fov.hyperbolicPlaneLength();
+        double rdX = dirX - dirY * plane * cx, rdY = dirY + dirX * plane * cx;
         double L = Math.sqrt(rdX * rdX + rdY * rdY);
-        return new double[]{rdX / L, rdY / L, L, -(py - horizon) / focal};
+        return new double[]{rdX / L, rdY / L, L, -(py - horizon) / (focal * Fov.zoom())};
     }
     private static double hypFloorDistance(double z0, double slope, double L) {
         if (slope >= 0 || z0 <= 1e-9) return Double.POSITIVE_INFINITY;
@@ -823,11 +824,22 @@ public final class RayMarchingEngine  implements RenderEngine {
             return tile[(j - ty * SDF_TILE) * SDF_TILE + (i - tx * SDF_TILE)];
         }
         private double sample(boolean finish, double x, double y) {
-            double gx = Math.clamp(x * SDF_SUB, 0, cols - 1.000001), gy = Math.clamp(y * SDF_SUB, 0, rows - 1.000001);
+            double gx = Math.clamp(x * SDF_SUB, 0.0, cols - 1.000001), gy = Math.clamp(y * SDF_SUB, 0.0, rows - 1.000001);
             int i0 = (int) gx, j0 = (int) gy;
-            int i1 = Math.min(i0 + 1, cols - 1), j1 = Math.min(j0 + 1, rows - 1);
             double fx = gx - i0, fy = gy - j0;
-            double a = value(finish, i0, j0), b = value(finish, i1, j0), c = value(finish, i0, j1), d = value(finish, i1, j1);
+            int tx = i0 / SDF_TILE, ty = j0 / SDF_TILE;
+            int li = i0 - tx * SDF_TILE, lj = j0 - ty * SDF_TILE;
+            double a, b, c, d;
+            if (li + 1 < SDF_TILE && lj + 1 < SDF_TILE && i0 + 1 < cols && j0 + 1 < rows) {
+                int index = ty * tilesX + tx;
+                double[] tile = (finish ? finishTiles : wallTiles).get(index);
+                if (tile == null) tile = buildTile(finish, tx, ty);
+                int at = lj * SDF_TILE + li;
+                a = tile[at]; b = tile[at + 1]; c = tile[at + SDF_TILE]; d = tile[at + SDF_TILE + 1];
+            } else {
+                int i1 = Math.min(i0 + 1, cols - 1), j1 = Math.min(j0 + 1, rows - 1);
+                a = value(finish, i0, j0); b = value(finish, i1, j0); c = value(finish, i0, j1); d = value(finish, i1, j1);
+            }
             return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
         }
 
@@ -1116,7 +1128,7 @@ public final class RayMarchingEngine  implements RenderEngine {
         }
         private static double[] cameraParams(RenderFrame renderFrame, int width, int height) {
             double dirX = Math.cos(renderFrame.cameraAngle), dirY = Math.sin(renderFrame.cameraAngle);
-            double planeLength = Math.tan(Math.PI / 3.0 / 2.0);
+            double planeLength = Fov.tanHalf();
             double focal = width / (2.0 * planeLength);
             double halfHeight = height / 2.0;
             double pitchSin = Math.sin(renderFrame.cameraPitch), pitchCos = Math.cos(renderFrame.cameraPitch);

@@ -7,7 +7,7 @@ import Project.*;
 import Project.Helpers.FontCache;
 import Project.MainMenu.MainMenuView;
 import Project.RCJMS;
-import Project.TextureEditor.TextureEditorView;
+import Project.TextureEditor.*;
 import Project.Victory.VictoryView;
 import Project.Helpers.*;
 import Project.Helpers.maze.MazeAlgorithms;
@@ -48,16 +48,16 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
     private boolean onStairsLastFrame = false;
     //endregion
     //region Player State
-    private double playerX = 1.5;
-    private double playerY = 1.5;
+    private volatile double playerX = 1.5;
+    private volatile double playerY = 1.5;
     private static final double PLAYER_RADIUS = 0.01;
-    private double cameraAngle = 0;
-    private double cameraPitch = 0;
-    private boolean w, a, s, d, shift;
+    private volatile double cameraAngle = 0;
+    private volatile double cameraPitch = 0;
+    private volatile boolean w, a, s, d, shift;
     private final double moveSpeed = 1.5;
     private final double runSpeed = 3;
     private final double mouseSensitivity = 0.003;
-    private boolean noClip = false;
+    private volatile boolean noClip = false;
     private static final double CAMERA_HEIGHT = 0.5;
     private double cameraHeight = CAMERA_HEIGHT;
     private double bobPhase, bobAmount;
@@ -75,13 +75,12 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
     private WindowListener windowWatcher;
     //endregion
     //region Render Buffers
-    private final BufferedImage bufferedImage;
-    private BufferedImage renderImage;
-    private final int[] pixels;
+    private BufferedImage bufferedImage, renderImage;
+    private int[] pixels;
     private int[] renderPixels;
     //PUXELS
     private int renderWidth, renderHeight;
-    private final int renderThreadCount = Runtime.getRuntime().availableProcessors();
+    private final int renderThreadCount = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
     //fck limits
     private final RenderWorkers renderWorkers = new RenderWorkers(renderThreadCount);
     private double[] cameraXCache;
@@ -98,17 +97,18 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
     private String mapEngineId;
     //endregion
     //region Gameplay Options
-    private static volatile boolean doomMovement = SaveData.load().doomMovement;
-    private static volatile boolean noCeiling = SaveData.load().noCeiling;
-    private static volatile boolean textMode = SaveData.load().textMode;
+    private static volatile boolean doomMovement = SaveData.loadSettings().doomMovement;
+    private static volatile boolean noCeiling = SaveData.loadSettings().noCeiling;
+    private static volatile boolean textMode = SaveData.loadSettings().textMode;
     private static final double DOOM_UNITS_PER_CELL = 128, DOOM_TICS_PER_SECOND = 35, DOOM_BOB_CAP = 16;
     private static final double BOB_RATE = 2 * Math.PI * ((double) 8192 / 20) * DOOM_TICS_PER_SECOND / 8192;
     //endregion
     //region Textures
-    private final RuntimeTexture wallTexture = TextureEditorView.readRuntimeTexture(AppPaths.WALL_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE);
-    private final RuntimeTexture floorTexture = TextureEditorView.readRuntimeTexture(AppPaths.FLOOR_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE);
-    private final RuntimeTexture ceilingTexture = TextureEditorView.readRuntimeTexture(AppPaths.CEILING_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE);
-    private final RuntimeTexture finishTexture = TextureEditorView.readRuntimeTexture(AppPaths.FINISH_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_FINISH_HEIGHT);
+    private final TextureAnimation wallTexture = TextureAnimation.read(AppPaths.WALL_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE);
+    private final TextureAnimation floorTexture = TextureAnimation.read(AppPaths.FLOOR_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE);
+    private final TextureAnimation ceilingTexture = TextureAnimation.read(AppPaths.CEILING_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE);
+    private volatile double animationClockMs;
+    private final TextureAnimation finishTexture = TextureAnimation.read(AppPaths.FINISH_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_FINISH_HEIGHT);
     //endregion
     //region Mini Map State
     public static int MINI_MAP_WIDTH = 180, MINI_MAP_HEIGHT = 180;
@@ -137,8 +137,8 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
     //region Game State
     //BOBR KURSOR JA PERDOLE
     private Thread gameThread;
-    private boolean isGameRunning = false;
-    private boolean isPaused = false, isDebugMode = false;
+    private volatile boolean isGameRunning = false;
+    private volatile boolean isPaused = false, isDebugMode = false;
     private volatile boolean pauseFreezesWorld = true;
     private long gameStartTime = System.currentTimeMillis();
     private long pauseStartTime = 0, pausedTime = 0, elapsedSeconds;
@@ -193,6 +193,7 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
 
         bufferedImage = new BufferedImage(RCJMS.GAME_WIDTH, RCJMS.GAME_HEIGHT, BufferedImage.TYPE_INT_RGB);
         pixels = ((DataBufferInt) bufferedImage.getRaster().getDataBuffer()).getData();
+        initFrameBuffers();
         renderWidth = Math.max(1, (int) Math.round(RCJMS.GAME_WIDTH * renderScale));
         renderHeight = Math.max(1, (int) Math.round(RCJMS.GAME_HEIGHT * renderScale));
         renderImage = new BufferedImage(renderWidth, renderHeight, BufferedImage.TYPE_INT_RGB);
@@ -247,6 +248,7 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
 
         bufferedImage = new BufferedImage(RCJMS.GAME_WIDTH, RCJMS.GAME_HEIGHT, BufferedImage.TYPE_INT_RGB);
         pixels = ((DataBufferInt) bufferedImage.getRaster().getDataBuffer()).getData();
+        initFrameBuffers();
         renderWidth = Math.max(1, (int) Math.round(RCJMS.GAME_WIDTH * renderScale));
         renderHeight = Math.max(1, (int) Math.round(RCJMS.GAME_HEIGHT * renderScale));
         renderImage = new BufferedImage(renderWidth, renderHeight, BufferedImage.TYPE_INT_RGB);
@@ -292,6 +294,7 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
 
         bufferedImage = new BufferedImage(RCJMS.GAME_WIDTH, RCJMS.GAME_HEIGHT, BufferedImage.TYPE_INT_RGB);
         pixels = ((DataBufferInt) bufferedImage.getRaster().getDataBuffer()).getData();
+        initFrameBuffers();
         renderWidth = Math.max(1, (int) Math.round(RCJMS.GAME_WIDTH * renderScale));
         renderHeight = Math.max(1, (int) Math.round(RCJMS.GAME_HEIGHT * renderScale));
         renderImage = new BufferedImage(renderWidth, renderHeight, BufferedImage.TYPE_INT_RGB);
@@ -358,6 +361,7 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
                     }
                     else {
                         if (!isPaused) {
+                            animationClockMs += deltaTime * 1000.0;
                             update(deltaTime);
                             autoRender.update(frameSeconds);
                         }
@@ -374,10 +378,13 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
                     }
                     else {
                         repaint();
-                        Thread.sleep(busyWorker != null ? BUSY_FRAME_MS : 1);
+                        if (busyWorker != null) Thread.sleep(BUSY_FRAME_MS);
+                        else if (isPaused && pauseFreezesWorld) Thread.sleep(2);
+                        else Thread.yield();
                         nextVSyncTime = System.nanoTime();
                     }
                     hud.trackFps();
+                    PerfLog.frame(frameSeconds * 1000.0, isPaused);
                 }
                 catch (InterruptedException exception) { Thread.currentThread().interrupt(); break; }
                 catch (Throwable exception) {
@@ -831,12 +838,44 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
 
     //region Rendering
     //region Frame Rendering
+    private static final int FRAME_BUFFERS = 3;
+    private BufferedImage[] frameImages;
+    private int[][] framePixels;
+    private volatile int publishedFrame, paintingFrame = -1;
+    private void initFrameBuffers() {
+        frameImages = new BufferedImage[FRAME_BUFFERS];
+        framePixels = new int[FRAME_BUFFERS][];
+        frameImages[0] = bufferedImage;
+        framePixels[0] = pixels;
+        for (int i = 1; i < FRAME_BUFFERS; i++) {
+            frameImages[i] = new BufferedImage(bufferedImage.getWidth(), bufferedImage.getHeight(), BufferedImage.TYPE_INT_RGB);
+            framePixels[i] = ((DataBufferInt) frameImages[i].getRaster().getDataBuffer()).getData();
+        }
+        publishedFrame = 0;
+        paintingFrame = -1;
+    }
+    private int composingFrame;
+    private void beginFrame() {
+        int busy = paintingFrame;
+        int next = 0;
+        while (next == publishedFrame || next == busy) next++;
+        composingFrame = next;
+        bufferedImage = frameImages[next];
+        pixels = framePixels[next];
+    }
+    private void publishFrame() { publishedFrame = composingFrame; }
+
     @Override protected void paintComponent(Graphics graphics) {
-        super.paintComponent(graphics);
+        int index;
+        do { index = publishedFrame; paintingFrame = index; } while (index != publishedFrame);
+        try { paintFrame(graphics, frameImages[index]); }
+        finally { paintingFrame = -1; }
+    }
+    private void paintFrame(Graphics graphics, BufferedImage frame) {
         int panelWidth = getWidth();
         int panelHeight = getHeight();
-        int imageWidth = bufferedImage.getWidth();
-        int imageHeight = bufferedImage.getHeight();
+        int imageWidth = frame.getWidth();
+        int imageHeight = frame.getHeight();
 
         double scaleX = (double) panelWidth / imageWidth;
         double scaleY = (double) panelHeight / imageHeight;
@@ -855,17 +894,31 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         if (drawX > 0) { g2d.fillRect(0, 0, drawX, panelHeight); g2d.fillRect(drawX + drawWidth, 0, panelWidth - drawX - drawWidth, panelHeight); }
         if (drawY > 0) { g2d.fillRect(drawX, 0, drawWidth, drawY); g2d.fillRect(drawX, drawY + drawHeight, drawWidth, panelHeight - drawY - drawHeight); }
         if (drawWidth < panelWidth - 2 * drawX || drawHeight < panelHeight - 2 * drawY) g2d.fillRect(0, 0, panelWidth, panelHeight);   // rounding left a gap: clear everything once
-        g2d.drawImage(bufferedImage, drawX, drawY, drawWidth, drawHeight, null);
+        g2d.drawImage(frame, drawX, drawY, drawWidth, drawHeight, null);
         if (console.isOpen()) console.draw(g2d, panelWidth, panelHeight);
         g2d.dispose();
     }
+    private int[] pauseSnapshot;
+    private int pauseSnapshotKey;
     private void render() {
+        beginFrame();
+        try { renderComposed(); }
+        finally { publishFrame(); }
+    }
+    private void renderComposed() {
         if (textMode) {
             renderText();
             return;
         }
         applyRenderQuality();
-        renderSelectedEngine();
+        boolean frozen = isPaused && pauseFreezesWorld && !console.isOpen();
+        int snapshotKey = java.util.Objects.hash(Fov.degrees(), renderEngineId, renderFrame.renderWidth, renderFrame.renderHeight, renderFrame.quality, openClAcceleration, renderFrame.geometry);
+        if (frozen && pauseSnapshot != null && pauseSnapshotKey == snapshotKey && pauseSnapshot.length == pixels.length) System.arraycopy(pauseSnapshot, 0, pixels, 0, pixels.length);
+        else {
+            renderSelectedEngine();
+            if (frozen) { pauseSnapshot = pixels.clone(); pauseSnapshotKey = snapshotKey; }
+            else pauseSnapshot = null;
+        }
         updateElapsed();
         if (hudVisible) drawStatusHud();
         syncMiniMap();
@@ -883,10 +936,10 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         renderFrame.skyCeiling = ceilingFreeActive();
         renderFrame.skyTime = System.nanoTime() / 1e9;
         renderFrame.cameraXCache = cameraXCache;
-        renderFrame.ceilingTexture = ceilingTexture;
-        renderFrame.finishTexture = finishTexture;
+        renderFrame.ceilingTexture = ceilingTexture.at((long) animationClockMs);
+        renderFrame.finishTexture = finishTexture.at((long) animationClockMs);
         renderFrame.floorPortalsAll = floorPortalsAll;
-        renderFrame.floorTexture = floorTexture;
+        renderFrame.floorTexture = floorTexture.at((long) animationClockMs);
         renderFrame.outputWidth = RCJMS.GAME_WIDTH;
         renderFrame.outputHeight = RCJMS.GAME_HEIGHT;
         renderFrame.quality = RenderEngineConfig.renderEngineQuality;
@@ -904,13 +957,16 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         renderFrame.renderPixels = renderPixels;
         renderFrame.renderWidth = renderWidth;
         renderFrame.renderWorkers = renderWorkers;
-        renderFrame.wallTexture = wallTexture;
+        renderFrame.wallTexture = wallTexture.at((long) animationClockMs);
     }
     private void renderSelectedEngine() {
         syncRenderer(renderFrame);
         RenderEngine engine = resolveRenderEngine();
+        PerfLog.context(engine.id(), renderFrame.renderWidth, renderFrame.renderHeight, renderFrame.quality, openClAcceleration && engine.hasOpenCL());
         if (!verboseLog) {
+            long begun = System.nanoTime();
             engine.render(renderFrame);
+            PerfLog.engine((System.nanoTime() - begun) / 1e6, cameraPitch != 0);
             return;
         }
         logEngineState(engine);
@@ -957,7 +1013,16 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         RenderEngine engine = RenderEngines.find(id);
         if (engine != null) renderEngineId = engine.id();
     }
-    private static RenderEngine currentEngine() { return RenderEngines.find(renderEngineId); }
+    private static RenderEngine cachedEngine;
+    private static String cachedEngineId;
+    private static java.util.List<RenderEngine> cachedEngineList;
+    private static RenderEngine currentEngine() {
+        String id = renderEngineId;
+        java.util.List<RenderEngine> list = RenderEngines.all();
+        RenderEngine engine = cachedEngine;
+        if (engine == null || list != cachedEngineList || !id.equals(cachedEngineId)) { engine = RenderEngines.find(id); cachedEngine = engine; cachedEngineId = id; cachedEngineList = list; }
+        return engine;
+    }
     private static volatile boolean spriteHyperbolic;
     public static float[] spriteLight(double distance) {
         RenderEngine engine = currentEngine();
@@ -1082,10 +1147,12 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         busyWorker.start();
     }
     private void drawBusyOverlay() {
+        beginFrame();
         Graphics2D g2d = bufferedImage.createGraphics();
         double seconds = (System.nanoTime() - busyStartNanos) / 1e9;
         LoadingScreen.paint(g2d, bufferedImage.getWidth(), bufferedImage.getHeight(), busyProgress.fraction(), NSLocalizedString.get(busyProgress.stage()), seconds);
         g2d.dispose();
+        publishFrame();
         repaint();
     }
     //endregion

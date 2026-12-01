@@ -18,6 +18,10 @@ public final class AppPaths {
     public static final Path CEILING_TEXTURE_FILE = DATA_DIR.resolve("ceilingtexture.rctx");
     public static final Path FINISH_TEXTURE_FILE = DATA_DIR.resolve("finishtexture.rctx");
     //endregion
+    //region Slots
+    public static final Path TEXTURE_SLOTS_DIR = DATA_DIR.resolve("texture_slots");
+    public static final Path MAP_SLOTS_DIR = DATA_DIR.resolve("map_slots");
+    //endregion
     //endregion
 
     //region Constructors

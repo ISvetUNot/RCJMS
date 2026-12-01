@@ -83,7 +83,7 @@ public final class SRCEngine implements RenderEngine {
             renderFrame.wallTopCache = new int[screenWidth]; renderFrame.wallBottomCache = new int[screenWidth];
             renderFrame.portalFloorEdgeCache = new double[screenWidth]; renderFrame.portalCeilEdgeCache = new double[screenWidth];
         }
-        if (renderFrame.rowInvACache == null || renderFrame.rowInvACache.length != screenHeight) renderFrame.rowInvACache = new double[screenHeight]; renderFrame.rowZACache = new double[screenHeight];
+        if (renderFrame.rowInvACache == null || renderFrame.rowInvACache.length != screenHeight || renderFrame.rowZACache == null || renderFrame.rowZACache.length != screenHeight) { renderFrame.rowInvACache = new double[screenHeight]; renderFrame.rowZACache = new double[screenHeight]; }
     }
     private static void fillRowCaches(RenderFrame renderFrame, double focal, double halfHeight, double pitchSin, double pitchCos) {
         final int screenHeight = renderFrame.renderHeight;
@@ -407,9 +407,10 @@ public final class SRCEngine implements RenderEngine {
         return rayState.hypZ0 + rayState.slope * HyperbolicMath.hyperbolicDistance(rayState.dist * rayState.invL, cfgCurvature); }
     private static double hypPerceivedOf(RayState rayState) { return HyperbolicMath.hyperbolicDistance(rayState.dist * rayState.invL, cfgCurvature); }
     private static double[] hypPixelRay(double cx, double py, double dirX, double dirY, double focal, double horizon) {
-        double rdX = dirX - dirY * HYP_PLANE_LENGTH * cx, rdY = dirY + dirX * HYP_PLANE_LENGTH * cx;
+        final double plane = Fov.hyperbolicPlaneLength();
+        double rdX = dirX - dirY * plane * cx, rdY = dirY + dirX * plane * cx;
         double L = Math.sqrt(rdX * rdX + rdY * rdY);
-        return new double[]{rdX / L, rdY / L, L, -(py - horizon) / focal};
+        return new double[]{rdX / L, rdY / L, L, -(py - horizon) / (focal * Fov.zoom())};
     }
     private static double hypFloorDistance(double z0, double slope, double L) {
         if (slope >= 0 || z0 <= 1e-9) return Double.POSITIVE_INFINITY;
@@ -695,7 +696,7 @@ public final class SRCEngine implements RenderEngine {
         }
         private static double[] cameraParams(RenderFrame renderFrame, int width, int height) {
             double dirX = Math.cos(renderFrame.cameraAngle), dirY = Math.sin(renderFrame.cameraAngle);
-            double planeLength = Math.tan(Math.PI / 3.0 / 2.0);
+            double planeLength = Fov.tanHalf();
             double focal = width / (2.0 * planeLength);
             double halfHeight = height / 2.0;
             double pitchSin = Math.sin(renderFrame.cameraPitch), pitchCos = Math.cos(renderFrame.cameraPitch);

@@ -48,6 +48,7 @@ public class MapEditorView extends JPanel {
     private int portalDirIndex = 1;
     private SeedMapBuilder.Options lastSeedOptions = null;
     private boolean dirty = false;
+    private final SlotStrip slotStrip = new SlotStrip(this::onSlotClicked);
     //endregion
     //region Tool State
     private Tool currentTool = Tool.BRUSH;
@@ -106,6 +107,7 @@ public class MapEditorView extends JPanel {
         checkTimer.setRepeats(false);
         canvas.setGrid(mapWidth, mapHeight);
         updateAll();
+        refreshSlots();
     }
     //endregion
 
@@ -257,6 +259,10 @@ public class MapEditorView extends JPanel {
         grid.add(loadButton); grid.add(seedButton); grid.add(clearButton); grid.add(newButton);
         actions.put(grid, 0);
         column.put(actions, 4);
+
+        Card slots = new Card("me.slots");
+        slots.put(slotStrip, 0);
+        column.put(slots, 4);
 
         Card test = new Card("me.test");
         test.put(checkNote, 0);
@@ -778,15 +784,14 @@ public class MapEditorView extends JPanel {
     //endregion
 
     //region Save And Load
-    private Style loadTheme() { return SaveData.load().theme; }
+    private Style loadTheme() { return SaveData.loadSettings().theme; }
     private static boolean hasSavedMap() {
         try { return !readMap().isEmpty(); }
         catch (IOException exception) { return false; }
     }
     private void updateLoadButton() { loadButton.setEnabled(hasSavedMap()); }
-    public static java.util.List<int[][]> readMap() throws IOException {
-        SaveData.Data data = SaveData.load();
-        int[][][] floors = data.mapFloors;
+    public static java.util.List<int[][]> readMap() throws IOException { return validateFloors(SaveData.load().mapFloors); }
+    private static java.util.List<int[][]> validateFloors(int[][][] floors) throws IOException {
         if (floors == null || floors.length == 0) return new ArrayList<>();
 
         int height = floors[0].length;
@@ -820,7 +825,9 @@ public class MapEditorView extends JPanel {
             return;
         }
         if (floors.isEmpty() || floors.size() > MAX_FLOORS) { updateLoadButton(); return; }
-
+        applyLoadedMap(floors, data.mapPortalLinks, data.mapGeometryMode);
+    }
+    private void applyLoadedMap(java.util.List<int[][]> floors, java.util.List<int[]> links, int geometryMode) {
         saveHistoryState();
         int newHeight = floors.getFirst().length, newWidth = floors.getFirst()[0].length;
         floorMaps.clear();
@@ -832,8 +839,8 @@ public class MapEditorView extends JPanel {
         map = floorMaps.getFirst();
 
         portalLinks.clear();
-        if (data.mapPortalLinks != null) {
-            for (int[] link : data.mapPortalLinks) {
+        if (links != null) {
+            for (int[] link : links) {
                 if (link.length != 9 && link.length != 11 && link.length != 12) continue;
                 int[] normalized = Arrays.copyOf(link, 12);
                 if (link.length < 12) normalized[11] = link[0];
@@ -843,7 +850,7 @@ public class MapEditorView extends JPanel {
             }
         }
         pendingPortal = null;
-        wrongGeometryToggle.setSelected(data.mapGeometryMode == GEOMETRY_WRONG);
+        wrongGeometryToggle.setSelected(geometryMode == GEOMETRY_WRONG);
         if (wrongGeometryToggle.isSelected()) horrorToggle.setSelected(false);
         updateHorrorAvailability();
         dirty = false;
@@ -851,6 +858,65 @@ public class MapEditorView extends JPanel {
         updateAll();
         hintBar.flash(Tone.OK, L("me.map_loaded"));
     }
+
+    //region Slots
+    private static Path slotFile(int slot) { return AppPaths.MAP_SLOTS_DIR.resolve("slot_" + (slot + 1) + ".prt"); }
+    private void refreshSlots() { for (int slot = 0; slot < SlotStrip.COUNT; slot++) slotStrip.setThumb(slot, readSlotThumbnail(slot)); }
+    private java.awt.image.BufferedImage readSlotThumbnail(int slot) {
+        Path file = slotFile(slot);
+        if (!Files.isRegularFile(file)) return null;
+        try {
+            java.util.List<int[][]> floors = validateFloors(SaveData.loadMapSlot(file).mapFloors);
+            if (floors.isEmpty()) return null;
+            int[][] first = floors.getFirst();
+            int step = Math.max(1, (Math.max(first.length, first[0].length) + 63) / 64);   // big maps: sample every few cells so the thumbnail stays small
+            java.awt.image.BufferedImage thumbnail = new java.awt.image.BufferedImage(Math.max(1, first[0].length / step), Math.max(1, first.length / step), java.awt.image.BufferedImage.TYPE_INT_RGB);
+            Color[] colors = {PATH_COLOR, WALL_COLOR, FINISH_COLOR, STAIRS_UP_COLOR, STAIRS_DOWN_COLOR, PORTAL_COLOR};
+            for (int y = 0; y < thumbnail.getHeight(); y++) for (int x = 0; x < thumbnail.getWidth(); x++) thumbnail.setRGB(x, y, colors[first[y * step][x * step]].getRGB());
+            return thumbnail;
+        }
+        catch (IOException exception) { Log.debug(exception); return null; }
+    }
+    private void onSlotClicked(int slot) {
+        if (!Files.isRegularFile(slotFile(slot))) {
+            if (ask(this, currentStyle, "slot.title", fmt("slot.save_empty_map", slot + 1), 0, "slot.save", "cancel") == 0) saveToSlot(slot);
+            return;
+        }
+        switch (ask(this, currentStyle, "slot.title", fmt("slot.filled_map", slot + 1), 0, "slot.load", "slot.overwrite", "slot.clear", "cancel")) {
+            case 0 -> loadFromSlot(slot);
+            case 1 -> saveToSlot(slot);
+            case 2 -> clearSlot(slot);
+            default -> { }
+        }
+    }
+    private void saveToSlot(int slot) {
+        try {
+            SaveData.saveMapSlot(slotFile(slot), floorMaps.toArray(new int[0][][]), portalLinks, wrongGeometryToggle.isSelected() ? GEOMETRY_WRONG : GEOMETRY_EUCLIDEAN);
+            refreshSlots();
+            hintBar.flash(Tone.OK, fmt("slot.saved", slot + 1));
+        }
+        catch (IOException exception) { inform(this, currentStyle, "slot.error_title", L("slot.could_not_save") + ":\n" + exception.getMessage()); }
+    }
+    private void loadFromSlot(int slot) {
+        if (dirty && mapHasContent() && ask(this, currentStyle, "confirm_title", L("me.load_confirm"), 1, "me.load_yes", "cancel") != 0) return;
+        try {
+            SaveData.Data data = SaveData.loadMapSlot(slotFile(slot));
+            java.util.List<int[][]> floors = validateFloors(data.mapFloors);
+            if (floors.isEmpty() || floors.size() > MAX_FLOORS) throw new IOException(L("slot.invalid"));
+            applyLoadedMap(floors, data.mapPortalLinks, data.mapGeometryMode);
+            hintBar.flash(Tone.OK, fmt("slot.loaded", slot + 1));
+        }
+        catch (IOException exception) { inform(this, currentStyle, "slot.error_title", L("slot.could_not_load") + ":\n" + exception.getMessage()); }
+    }
+    private void clearSlot(int slot) {
+        try {
+            Files.deleteIfExists(slotFile(slot));
+            refreshSlots();
+            hintBar.flash(Tone.OK, fmt("slot.cleared", slot + 1));
+        }
+        catch (IOException exception) { inform(this, currentStyle, "slot.error_title", L("slot.could_not_clear") + ":\n" + exception.getMessage()); }
+    }
+    //endregion
     private void updateHorrorAvailability() {
         horrorToggle.setEnabled(!wrongGeometryToggle.isSelected());
         wrongGeometryToggle.setEnabled(!horrorToggle.isSelected());

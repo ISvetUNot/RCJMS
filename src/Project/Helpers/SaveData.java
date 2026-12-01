@@ -40,6 +40,11 @@ public final class SaveData {
         read(AppPaths.MAP_FILE, data);
         return data;
     }
+    public static Data loadSettings() {
+        Data data = new Data();
+        read(AppPaths.SETTINGS_FILE, data);
+        return data;
+    }
 
     private static void read(Path file, Data data) {
         if (!Files.isRegularFile(file)) return;
@@ -47,6 +52,8 @@ public final class SaveData {
         catch (IOException ignored) { Log.debug(ignored); }
     }
 
+    private static final java.util.regex.Pattern SEPARATORS = java.util.regex.Pattern.compile("[,;\\s]+");
+    private static final java.util.regex.Pattern FLOOR_SECTION = java.util.regex.Pattern.compile("floor\\d+");
     private static void parse(List<String> lines, Data data) {
         String section = "";
         int floorIndex = -1;
@@ -64,7 +71,7 @@ public final class SaveData {
             if (line.startsWith("[") && line.endsWith("]")) {
                 if (floorIndex >= 0 && rowsValid && !rows.isEmpty()) floorRows.put(floorIndex, rows.toArray(new int[0][]));
                 section = line.substring(1, line.length() - 1).trim().toLowerCase(Locale.ROOT);
-                floorIndex = section.matches("floor\\d+") ? Integer.parseInt(section.substring(5)) : -1;
+                floorIndex = FLOOR_SECTION.matcher(section).matches() ? Integer.parseInt(section.substring(5)) : -1;
                 rows = new ArrayList<>();
                 expectedWidth = -1;
                 rowsValid = true;
@@ -85,7 +92,7 @@ public final class SaveData {
                 }
                 case "portals" -> {
                     if (!portalsValid) continue;
-                    String[] values = line.split("[,;\\s]+");
+                    String[] values = SEPARATORS.split(line);
                     if (values.length != 9 && values.length != 11 && values.length != 12) { portalsValid = false; continue; }
                     try {
                         int[] link = new int[values.length];
@@ -95,7 +102,7 @@ public final class SaveData {
                 }
                 default -> {
                     if (floorIndex < 0 || !rowsValid) continue;
-                    String[] values = line.split("[,;\\s]+");
+                    String[] values = SEPARATORS.split(line);
                     if (expectedWidth == -1) expectedWidth = values.length;
                     int[] row = parseRow(values, expectedWidth);
                     if (row == null) { rowsValid = false; rows.clear(); }
@@ -174,7 +181,7 @@ public final class SaveData {
 
     //region Saving
     public static void saveSettings(String language, Style theme, double renderScale, boolean vsync, String renderEngine, int renderEngineQuality, int windowWidth, int windowHeight, boolean fullscreen, boolean openCl) throws IOException {
-        Data data = load();
+        Data data = loadSettings();
         data.language = language;
         data.theme = theme;
         data.renderScale = renderScale;
@@ -185,22 +192,22 @@ public final class SaveData {
         data.windowHeight = windowHeight >= 540 ? windowHeight : DEFAULT_WINDOW_HEIGHT;
         data.fullscreen = fullscreen;
         data.openCl = openCl;
-        save(data);
+        saveSettingsFile(data);
     }
     public static void saveGameplay(boolean doomMovement, boolean noCeiling, boolean textMode) throws IOException {
-        Data data = load();
+        Data data = loadSettings();
         data.doomMovement = doomMovement;
         data.noCeiling = noCeiling;
         data.textMode = textMode;
-        save(data);
+        saveSettingsFile(data);
     }
     public static void saveMenuTheme(String themeId) throws IOException {
-        Data data = load();
+        Data data = loadSettings();
         data.menuTheme = themeId == null || themeId.isBlank() ? DEFAULT_MENU_THEME : themeId;
-        save(data);
+        saveSettingsFile(data);
     }
     public static void saveMazeSettings(int width, int height, int finishMode, int geometry, boolean hasFloors, int floors, boolean fog) throws IOException {
-        Data data = load();
+        Data data = loadSettings();
         data.mazeWidth = Math.clamp(width, 5, 1000);
         data.mazeHeight = Math.clamp(height, 5, 1000);
         data.mazeFinishMode = Math.clamp(finishMode, 0, 2);
@@ -208,7 +215,20 @@ public final class SaveData {
         data.mazeHasFloors = hasFloors;
         data.mazeFloors = Math.clamp(floors, 2, 20);
         data.mazeFog = fog;
-        save(data);
+        saveSettingsFile(data);
+    }
+    public static void saveMapSlot(Path file, int[][][] floors, List<int[]> portalLinks, int geometryMode) throws IOException {
+        Data data = new Data();
+        data.mapFloors = floors;
+        data.mapPortalLinks = portalLinks != null ? portalLinks : new ArrayList<>();
+        data.mapGeometryMode = geometryMode;
+        Files.createDirectories(file.toAbsolutePath().getParent());
+        writeFile(file, mapText(data));
+    }
+    public static Data loadMapSlot(Path file) {
+        Data data = new Data();
+        read(file, data);
+        return data;
     }
     public static void saveMap(int[][][] floors, List<int[]> portalLinks, int geometryMode, String language, Style theme, double renderScale) throws IOException {
         Data data = load();
@@ -221,9 +241,9 @@ public final class SaveData {
         save(data);
     }
     public static void saveModules(Map<String, String> values) throws IOException {
-        Data data = load();
+        Data data = loadSettings();
         data.modules = new LinkedHashMap<>(values);
-        save(data);
+        saveSettingsFile(data);
     }
     //endregion
 
@@ -232,6 +252,11 @@ public final class SaveData {
         Files.createDirectories(AppPaths.DATA_DIR);
         writeFile(AppPaths.SETTINGS_FILE, settingsText(data));
         writeFile(AppPaths.MAP_FILE, mapText(data));
+    }
+
+    private static void saveSettingsFile(Data data) throws IOException {
+        Files.createDirectories(AppPaths.DATA_DIR);
+        writeFile(AppPaths.SETTINGS_FILE, settingsText(data));
     }
 
     private static String settingsText(Data data) {
@@ -267,9 +292,7 @@ public final class SaveData {
         text.append("fireworks=").append(data.victoryFireworks).append("\n\n");
 
         text.append("[modules]\n");
-        for (Map.Entry<String, String> entry : data.modules.entrySet()) {
-            text.append(entry.getKey()).append('=').append(entry.getValue()).append('\n');
-        }
+        for (Map.Entry<String, String> entry : data.modules.entrySet()) text.append(entry.getKey()).append('=').append(entry.getValue()).append('\n');
         return text.toString();
     }
 
@@ -306,9 +329,7 @@ public final class SaveData {
         text.append("geometry=").append(data.mapGeometryMode).append('\n');
         return text.toString();
     }
-    private static void writeFile(Path file, String text) throws IOException {
-        AtomicFiles.writeString(file, text);
-    }
+    private static void writeFile(Path file, String text) throws IOException { AtomicFiles.writeString(file, text); }
 
     private static String formatScale(double scale) {
         if (scale >= 0.99) return "1.0";

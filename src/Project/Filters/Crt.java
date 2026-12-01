@@ -17,14 +17,22 @@ public final class Crt implements Filter {
     //endregion
 
     //region Painting
+    @Override public boolean rowIndependent() { return true; }
     @Override public void apply(int[] pixels, int width, int height, double time) {
+        prepare(pixels, width, height, time);
+        applyRows(pixels, width, height, time, 0, height);
+    }
+    @Override public void prepare(int[] pixels, int width, int height, double time) {
         int count = width * height;
         if (width != mapWidth || height != mapHeight) buildMap(width, height);
         source = FilterMath.buffer(source, count);
         System.arraycopy(pixels, 0, source, 0, count);
-        for (int i = 0; i < count; i++) {
-            int index = sourceIndex[i];
-            pixels[i] = index < 0 ? 0 : FilterMath.scale(source[index], shade[i]);
+    }
+    @Override public void applyRows(int[] pixels, int width, int height, double time, int fromRow, int toRow) {
+        int[] src = source, index = sourceIndex, shades = shade;
+        for (int i = fromRow * width, end = toRow * width; i < end; i++) {
+            int from = index[i];
+            pixels[i] = from < 0 ? 0 : FilterMath.scale(src[from], shades[i]);
         }
     }
     //endregion

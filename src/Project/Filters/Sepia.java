@@ -9,8 +9,10 @@ public final class Sepia implements Filter {
     //endregion
 
     //region Painting
-    @Override public void apply(int[] pixels, int width, int height, double time) {
-        for (int i = 0; i < width * height; i++) {
+    @Override public boolean rowIndependent() { return true; }
+    @Override public void apply(int[] pixels, int width, int height, double time) { applyRows(pixels, width, height, time, 0, height); }
+    @Override public void applyRows(int[] pixels, int width, int height, double time, int fromRow, int toRow) {
+        for (int i = fromRow * width, end = toRow * width; i < end; i++) {
             int p = pixels[i];
             int r = FilterMath.red(p), g = FilterMath.green(p), b = FilterMath.blue(p);
             pixels[i] = FilterMath.pack((101 * r + 197 * g + 48 * b) >> 8, (89 * r + 176 * g + 43 * b) >> 8, (70 * r + 137 * g + 34 * b) >> 8);

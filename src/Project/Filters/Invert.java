@@ -8,5 +8,7 @@ public final class Invert implements Filter {
     @Override public int order() { return 5; }
     //endregion
 
-    @Override public void apply(int[] pixels, int width, int height, double time) { for (int i = 0; i < width * height; i++) pixels[i] = 0xFFFFFF - (pixels[i] & 0xFFFFFF); }
+    @Override public boolean rowIndependent() { return true; }
+    @Override public void apply(int[] pixels, int width, int height, double time) { applyRows(pixels, width, height, time, 0, height); }
+    @Override public void applyRows(int[] pixels, int width, int height, double time, int fromRow, int toRow) { for (int i = fromRow * width, end = toRow * width; i < end; i++) pixels[i] = 0xFFFFFF - (pixels[i] & 0xFFFFFF); }
 }

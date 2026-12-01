@@ -380,9 +380,10 @@ public final class RayTracingEngine implements RenderEngine {
 
     //region Hyperbolic Geometry
     private static double[] hypPixelRay(double cx, double py, double dirX, double dirY, double focal, double horizon) {
-        double rdX = dirX - dirY * HYP_PLANE_LENGTH * cx, rdY = dirY + dirX * HYP_PLANE_LENGTH * cx;
+        final double plane = Fov.hyperbolicPlaneLength();
+        double rdX = dirX - dirY * plane * cx, rdY = dirY + dirX * plane * cx;
         double L = Math.sqrt(rdX * rdX + rdY * rdY);
-        return new double[]{rdX / L, rdY / L, L, -(py - horizon) / focal};
+        return new double[]{rdX / L, rdY / L, L, -(py - horizon) / (focal * Fov.zoom())};
     }
     private static TraceHit traceHyp(RenderFrame renderFrame, double ox, double oy, double z0, double ux, double uy, double L, double slope, TraceHit result, int maxSteps) {
         result.reset();

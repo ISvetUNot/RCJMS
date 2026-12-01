@@ -301,7 +301,7 @@ public final class MazeSettingsPanel extends JPanel {
     public void saveMazeSettings() {
         if (loadingValues) return;
         clampFields();
-        SaveData.Data saved = SaveData.load();
+        SaveData.Data saved = SaveData.loadSettings();
         try {
             SaveData.saveMazeSettings(parseOr(xField.getText(), saved.mazeWidth), parseOr(yField.getText(), saved.mazeHeight),
                     finishBox.getSelectedIndex(), geometry(), floorsToggle.isSelected(), parseOr(floorsField.getText(), saved.mazeFloors), fogToggle.isSelected());
@@ -313,7 +313,7 @@ public final class MazeSettingsPanel extends JPanel {
         if (index >= 0) Settings.set(MazeAlgorithms.SETTING, MazeAlgorithms.all().get(index).id());
     }
     private void loadSavedMazeSettings() {
-        SaveData.Data saved = SaveData.load();
+        SaveData.Data saved = SaveData.loadSettings();
         loadingValues = true;
         try {
             setSavedText(xField, saved.mazeWidth);

@@ -9,8 +9,10 @@ public final class Scanlines implements Filter {
     //endregion
 
     //region Painting
-    @Override public void apply(int[] pixels, int width, int height, double time) {
-        for (int y = 1; y < height; y += 2) {
+    @Override public boolean rowIndependent() { return true; }
+    @Override public void apply(int[] pixels, int width, int height, double time) { applyRows(pixels, width, height, time, 0, height); }
+    @Override public void applyRows(int[] pixels, int width, int height, double time, int fromRow, int toRow) {
+        for (int y = (fromRow & 1) == 1 ? fromRow : fromRow + 1; y < toRow; y += 2) {
             int row = y * width;
             for (int i = row; i < row + width; i++) pixels[i] = FilterMath.scale(pixels[i], 150);
         }

@@ -19,9 +19,11 @@ public final class FilmGrain implements Filter {
     //endregion
 
     //region Painting
-    @Override public void apply(int[] pixels, int width, int height, double time) {
+    @Override public boolean rowIndependent() { return true; }
+    @Override public void apply(int[] pixels, int width, int height, double time) { applyRows(pixels, width, height, time, 0, height); }
+    @Override public void applyRows(int[] pixels, int width, int height, double time, int fromRow, int toRow) {
         int frameOffset = (int) Math.floor(time * FRAMES_PER_SECOND) * 0x2F1;
-        for (int y = 0; y < height; y++) {
+        for (int y = fromRow; y < toRow; y++) {
             int row = y * width;
             int rowOffset = y * 0x1F3D + frameOffset;
             for (int x = 0; x < width; x++) {

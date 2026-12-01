@@ -331,7 +331,7 @@ static void marchSphereRM(RS* s, int maxSteps, int floors, WORLD) {
             return;
         }
         float dFinishBox = hasFin ? sqrt(dFinish * dFinish + fmax(0.0f, z - 0.5f) * fmax(0.0f, z - 0.5f)) : RM_BIG;
-        float distance = fmin(fmin(dWall, dFinishBox), fmin(z, 1.0f - z));
+        float distance = fmin(dWall, dFinishBox);   // planes are reached analytically through planeAbs
         float step = clamp(distance * RM_STEP_SCALE, RM_MIN_STEP, 0.5f);
         if (hasPort) step = fmin(step, portalStepLimitRM(WORLDCALL, layer, x, y, dx, dy) + 1e-5f);
         if (dWall < RM_HIT) step = fmax(step, 4 * RM_HIT);

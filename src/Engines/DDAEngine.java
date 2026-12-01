@@ -77,7 +77,7 @@ public final class DDAEngine implements RenderEngine {
             renderFrame.wallTopCache = new int[screenWidth]; renderFrame.wallBottomCache = new int[screenWidth];
             renderFrame.portalFloorEdgeCache = new double[screenWidth]; renderFrame.portalCeilEdgeCache = new double[screenWidth];
         }
-        if (renderFrame.rowInvACache == null || renderFrame.rowInvACache.length != screenHeight) renderFrame.rowInvACache = new double[screenHeight]; renderFrame.rowZACache = new double[screenHeight];
+        if (renderFrame.rowInvACache == null || renderFrame.rowInvACache.length != screenHeight || renderFrame.rowZACache == null || renderFrame.rowZACache.length != screenHeight) { renderFrame.rowInvACache = new double[screenHeight]; renderFrame.rowZACache = new double[screenHeight]; }
     }
     //endregion
 
@@ -207,9 +207,9 @@ public final class DDAEngine implements RenderEngine {
     private void renderRayCasting() {
         final boolean hyperbolic = cfgGeometry == MazeGenerator.GeometryMode.WRONG;
         final double dirX = Math.cos(fr.cameraAngle), dirY = Math.sin(fr.cameraAngle);
-        final double planeLength = hyperbolic ? Math.tan(Math.toRadians(140) / 2.0) : Fov.tanHalf();
+        final double planeLength = hyperbolic ? Fov.hyperbolicPlaneLength() : Fov.tanHalf();
         final double planeX = -dirY * planeLength, planeY = dirX * planeLength;
-        final double focal = hyperbolic ? fr.renderHeight : fr.renderWidth / (2.0 * planeLength);
+        final double focal = hyperbolic ? fr.renderHeight * Fov.zoom() : fr.renderWidth / (2.0 * planeLength);
         final double halfHeight = fr.renderHeight / 2.0;
         final double pitchSin = Math.sin(fr.cameraPitch), pitchCos = Math.cos(fr.cameraPitch);
         final double horizon = hyperbolic ? halfHeight + fr.cameraPitch * halfHeight : halfHeight + focal * Math.tan(fr.cameraPitch);
@@ -420,9 +420,10 @@ public final class DDAEngine implements RenderEngine {
     //region Hyperbolic Tracing
     //region Hyperbolic Geometry
     private static double[] hypPixelRay(double cx, double py, double dirX, double dirY, double focal, double horizon) {
-        double rdX = dirX - dirY * HYP_PLANE_LENGTH * cx, rdY = dirY + dirX * HYP_PLANE_LENGTH * cx;
+        final double plane = Fov.hyperbolicPlaneLength();
+        double rdX = dirX - dirY * plane * cx, rdY = dirY + dirX * plane * cx;
         double L = Math.sqrt(rdX * rdX + rdY * rdY);
-        return new double[]{rdX / L, rdY / L, L, -(py - horizon) / focal};
+        return new double[]{rdX / L, rdY / L, L, -(py - horizon) / (focal * Fov.zoom())};
     }
     private static TraceHit traceHyp(RenderFrame renderFrame, double ox, double oy, double z0, double ux, double uy, double L, double slope, TraceHit result) {
         result.reset();
@@ -503,9 +504,10 @@ public final class DDAEngine implements RenderEngine {
     private void shadeExactColumnHyp(int x, double dirX, double dirY, double focal, double horizon) {
         final int width = fr.renderWidth, height = fr.renderHeight;
         final double lightDistance = effectiveFlashlightDistance(true);
+        final TraceHit hit = new TraceHit();
         for (int y = 0; y < height; y++) {
             double[] pr = hypPixelRay(fr.cameraXCache[x], y + 0.5, dirX, dirY, focal, horizon);
-            TraceHit hit = traceHyp(fr, fr.playerX, fr.playerY, fr.cameraHeight, pr[0], pr[1], pr[2], pr[3], new TraceHit());
+            traceHyp(fr, fr.playerX, fr.playerY, fr.cameraHeight, pr[0], pr[1], pr[2], pr[3], hit);
             fr.renderPixels[y * width + x] = shadeTraceHit(hit, lightDistance);
         }
     }

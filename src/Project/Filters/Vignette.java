@@ -14,9 +14,11 @@ public final class Vignette implements Filter {
     //endregion
 
     //region Painting
-    @Override public void apply(int[] pixels, int width, int height, double time) {
-        if (width != mapWidth || height != mapHeight) buildShade(width, height);
-        for (int i = 0; i < width * height; i++) pixels[i] = FilterMath.scale(pixels[i], shade[i]);
+    @Override public boolean rowIndependent() { return true; }
+    @Override public void apply(int[] pixels, int width, int height, double time) { prepare(pixels, width, height, time); applyRows(pixels, width, height, time, 0, height); }
+    @Override public void prepare(int[] pixels, int width, int height, double time) { if (width != mapWidth || height != mapHeight) buildShade(width, height); }
+    @Override public void applyRows(int[] pixels, int width, int height, double time, int fromRow, int toRow) {
+        for (int i = fromRow * width, end = toRow * width; i < end; i++) pixels[i] = FilterMath.scale(pixels[i], shade[i]);
     }
 
     private void buildShade(int width, int height) {

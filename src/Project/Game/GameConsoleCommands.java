@@ -56,7 +56,7 @@ final class GameConsoleCommands {
     }
     private void persistSettings(String engineId, boolean openCl) {
         try {
-            SaveData.Data data = SaveData.load();
+            SaveData.Data data = SaveData.loadSettings();
             SaveData.saveSettings(data.language, data.theme, data.renderScale, data.vsync, engineId,
                     data.renderEngineQuality, data.windowWidth, data.windowHeight, data.fullscreen, openCl);
             host.console().log(DevConsole.Level.INFO, "saved to the settings file");
@@ -235,7 +235,7 @@ final class GameConsoleCommands {
         }
 
         host.setRenderEngineId(target.id());
-        boolean savedOpenCl = SaveData.load().openCl;
+        boolean savedOpenCl = SaveData.loadSettings().openCl;
         boolean resolved = resolveOpenClForSwap(target.hasOpenCL(), requested, savedOpenCl);
         if (requested != null && requested && !target.hasOpenCL())
             args.warn("engine " + target.displayName() + " has no OpenCL path, OpenCL stays OFF");

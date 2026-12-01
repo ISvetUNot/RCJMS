@@ -13,7 +13,7 @@ public final class Vk {
     static final int SAMPLES = 4;
     static final int VERTEX_STRIDE = 24;
     static final int USAGE_TRANSFER_SRC = 0x1, USAGE_TRANSFER_DST = 0x2, USAGE_COLOR_ATTACHMENT = 0x10, USAGE_VERTEX = 0x80;
-    static final int MEM_DEVICE_LOCAL = 0x1, MEM_HOST_VISIBLE = 0x2, MEM_HOST_COHERENT = 0x4;
+    static final int MEM_DEVICE_LOCAL = 0x1, MEM_HOST_VISIBLE = 0x2, MEM_HOST_COHERENT = 0x4, MEM_HOST_CACHED = 0x8;
     static final int LAYOUT_COLOR_ATTACHMENT = 2, LAYOUT_TRANSFER_SRC = 6;
     //endregion
     //region Load Status
@@ -234,12 +234,11 @@ public final class Vk {
             if (count > 0) {
                 ensureVertices((long) count * VERTEX_STRIDE);
                 MemorySegment vm = MemorySegment.ofAddress(vertices.address).reinterpret(vertices.capacity);
-                for (int i = 0; i < count * 6; i++) {
-                    float v = verts[i];
-                    if (i % 6 == 0) v = v / w * 2f - 1f;
-                    else if (i % 6 == 1) v = v / h * 2f - 1f;
-                    vm.set(JAVA_FLOAT, i * 4L, v);
+                for (int i = 0, n = count * 6; i < n; i += 6) {
+                    verts[i] = verts[i] / w * 2f - 1f;
+                    verts[i + 1] = verts[i + 1] / h * 2f - 1f;
                 }
+                MemorySegment.copy(verts, 0, vm, JAVA_FLOAT_UNALIGNED, 0L, count * 6);
             }
             try (Arena a = Arena.ofConfined()) {
                 record(a, t, count);
@@ -468,7 +467,8 @@ public final class Vk {
             check((int) Api.ALLOCATE.invoke(dev(), ai, MemorySegment.NULL, out), "vkAllocateMemory");
             return out.get(JAVA_LONG, 0);
         }
-        private Buffer hostBuffer(Arena a, long size, int usage) throws Throwable {
+        private Buffer hostBuffer(Arena a, long size, int usage) throws Throwable { return hostBuffer(a, size, usage, false); }
+        private Buffer hostBuffer(Arena a, long size, int usage, boolean cached) throws Throwable {
             MemorySegment bci = rec(a, 56);
             bci.set(JAVA_INT, 0, 12);
             bci.set(JAVA_LONG, 24, size);
@@ -477,7 +477,12 @@ public final class Vk {
             check((int) Api.CREATE_BUFFER.invoke(dev(), bci, MemorySegment.NULL, out), "vkCreateBuffer");
             long buffer = out.get(JAVA_LONG, 0);
             long[] req = requirements(a, buffer, false);
-            long memory = allocate(a, req[0], memType((int) req[1], MEM_HOST_VISIBLE | MEM_HOST_COHERENT));
+            int type;
+            if (cached) {
+                try { type = memType((int) req[1], MEM_HOST_VISIBLE | MEM_HOST_COHERENT | MEM_HOST_CACHED); }
+                catch (IllegalStateException noCachedType) { type = memType((int) req[1], MEM_HOST_VISIBLE | MEM_HOST_COHERENT); }
+            } else type = memType((int) req[1], MEM_HOST_VISIBLE | MEM_HOST_COHERENT);
+            long memory = allocate(a, req[0], type);
             check((int) Api.BIND_BUFFER.invoke(dev(), buffer, memory, 0L), "vkBindBufferMemory");
             MemorySegment ppData = rec(a, 8);
             check((int) Api.MAP.invoke(dev(), memory, 0L, req[0], 0, ppData), "vkMapMemory");
@@ -558,7 +563,7 @@ public final class Vk {
                 MemorySegment out = rec(a, 8);
                 check((int) Api.CREATE_FRAMEBUFFER.invoke(dev(), fbci, MemorySegment.NULL, out), "vkCreateFramebuffer");
                 t.framebuffer = out.get(JAVA_LONG, 0);
-                t.readback = hostBuffer(a, (long) w * h * 4, USAGE_TRANSFER_DST);
+                t.readback = hostBuffer(a, (long) w * h * 4, USAGE_TRANSFER_DST, true);
                 t.image = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB_PRE);
                 target = t;
                 return t;

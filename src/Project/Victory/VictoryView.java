@@ -115,7 +115,7 @@ public class VictoryView extends JPanel {
         if (showcase != null) showcase.releaseShowcase();
         super.removeNotify();
     }
-    private Style loadTheme() { return SaveData.load().theme; }
+    private Style loadTheme() { return SaveData.loadSettings().theme; }
     //endregion
 
     //region Input

@@ -67,7 +67,7 @@ public class MainMenuView extends JPanel {
     //endregion
     //region Window State
     private static final Color DIM = new Color(0, 0, 0, 120);
-    private Style currentStyle = SaveData.load().theme;
+    private Style currentStyle = SaveData.loadSettings().theme;
     private MenuTheme menuTheme = MenuThemeRegistry.find(SaveData.DEFAULT_MENU_THEME);
     private boolean fullscreen = false;
     private int windowWidth = RCJMS.SCREEN_WIDTH;
@@ -493,7 +493,7 @@ public class MainMenuView extends JPanel {
         catch (IOException exception) { Log.error(exception); }
     }
     private void applySavedSettings() {
-        SaveData.Data savedData = SaveData.load();
+        SaveData.Data savedData = SaveData.loadSettings();
         GameView.setRenderScale(savedData.renderScale);
         GameView.setVSyncEnabled(savedData.vsync);
         GameView.setOpenClAcceleration(savedData.openCl);

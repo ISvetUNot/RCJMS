@@ -21,9 +21,12 @@ import static Project.Helpers.EditorKit.*;
 public final class ImagePicker {
     private ImagePicker() { }
 
-    public static File choose(Component parent, Style style) {
-        JDialog dialog = new JDialog(SwingUtilities.getWindowAncestor(parent), L("ip.title"), Dialog.ModalityType.APPLICATION_MODAL);
-        PickerPanel panel = new PickerPanel(style, dialog::dispose);
+    public static File choose(Component parent, Style style) { return open(parent, style, false, null); }
+    public static File save(Component parent, Style style, String suggestedName) { return open(parent, style, true, suggestedName); }
+
+    private static File open(Component parent, Style style, boolean saveMode, String suggestedName) {
+        JDialog dialog = new JDialog(SwingUtilities.getWindowAncestor(parent), L(saveMode ? "ip.save_title" : "ip.title"), Dialog.ModalityType.APPLICATION_MODAL);
+        PickerPanel panel = new PickerPanel(style, dialog::dispose, saveMode, suggestedName);
         dialog.setContentPane(panel);
         dialog.setMinimumSize(new Dimension(900, 560));
         dialog.setSize(1100, 720);
@@ -53,6 +56,7 @@ public final class ImagePicker {
         File result;
         private final Style style;
         private final Runnable close;
+        private final boolean saveMode;
         private File current;
         private final Deque<File> back = new ArrayDeque<>(), forward = new ArrayDeque<>();
         private List<Entry> listing = List.of();
@@ -84,10 +88,11 @@ public final class ImagePicker {
         //endregion
 
         //region Construction
-        PickerPanel(Style style, Runnable close) {
+        PickerPanel(Style style, Runnable close, boolean saveMode, String suggestedName) {
             super(new BorderLayout(0, 0));
             this.style = style;
             this.close = close;
+            this.saveMode = saveMode;
             setBackground(BG);
 
             backButton = button("←", 42, 38);
@@ -96,12 +101,12 @@ public final class ImagePicker {
             backButton.setToolTipText(L("ip.back") + "   [Alt+←]");
             forwardButton.setToolTipText(L("ip.forward") + "   [Alt+→]");
             upButton.setToolTipText(L("ip.up") + "   [Alt+↑]");
-            openButton = button("ip.open", 130, 40);
+            openButton = button(saveMode ? "ip.save" : "ip.open", 130, 40);
             cancelButton = button("ip.cancel", 120, 40);
             backButton.addActionListener(_ -> goBack());
             forwardButton.addActionListener(_ -> goForward());
             upButton.addActionListener(_ -> goUp());
-            openButton.addActionListener(_ -> acceptSelection());
+            openButton.addActionListener(_ -> { if (saveMode) acceptSave(); else acceptSelection(); });
             cancelButton.addActionListener(_ -> dispose());
 
             pathField = field(0, 38);
@@ -146,7 +151,8 @@ public final class ImagePicker {
             if (!start.isDirectory()) start = new File(System.getProperty("user.home"));
             fillPlaces();
             navigate(start, false);
-            SwingUtilities.invokeLater(grid::requestFocusInWindow);
+            if (saveMode && suggestedName != null) { nameField.setText(suggestedName); SwingUtilities.invokeLater(() -> { nameField.requestFocusInWindow(); nameField.selectAll(); }); }
+            else SwingUtilities.invokeLater(grid::requestFocusInWindow);
         }
 
         void dispose() { close.run(); }
@@ -305,6 +311,7 @@ public final class ImagePicker {
                 }
             });
             nameField.addActionListener(_ -> {
+                if (saveMode) { acceptSave(); return; }
                 String text = nameField.getText().trim();
                 if (text.isEmpty()) return;
                 File typed = new File(text);
@@ -364,6 +371,7 @@ public final class ImagePicker {
                         if (files.isEmpty()) return false;
                         File dropped = files.getFirst();
                         if (dropped.isDirectory()) { navigate(dropped, true); return true; }
+                        if (saveMode) { navigate(dropped.getParentFile(), true); nameField.setText(dropped.getName()); return true; }
                         result = dropped;
                         remember();
                         dispose();
@@ -509,8 +517,8 @@ public final class ImagePicker {
         }
         private void selectionChanged() {
             Entry entry = grid.getSelectedValue();
-            if (entry == null) { nameField.setText(""); preview.clear(); return; }
-            nameField.setText(entry.file().getName());
+            if (entry == null) { if (!saveMode) nameField.setText(""); preview.clear(); return; }
+            if (!saveMode || !entry.dir()) nameField.setText(entry.file().getName());   // saving: picking a file offers to replace it, picking a folder keeps the typed name
             if (entry.dir()) preview.showFolder(entry.file());
             else preview.show(entry.file());
         }
@@ -518,7 +526,23 @@ public final class ImagePicker {
             Entry entry = grid.getSelectedValue();
             if (entry == null) { Toolkit.getDefaultToolkit().beep(); return; }
             if (entry.dir()) { navigate(entry.file(), true); return; }
+            if (saveMode) { nameField.setText(entry.file().getName()); acceptSave(); return; }
             result = entry.file();
+            remember();
+            dispose();
+        }
+        private void acceptSave() {
+            String text = nameField.getText().trim();
+            if (text.isEmpty() || current == null) { Toolkit.getDefaultToolkit().beep(); return; }
+            File target = new File(text);
+            if (!target.isAbsolute()) target = new File(current, text);
+            if (target.isDirectory()) { navigate(target, true); return; }
+            if (!target.getName().toLowerCase(Locale.ROOT).endsWith(".png")) target = new File(target.getParentFile(), target.getName() + ".png");
+            File folder = target.getParentFile();
+            if (folder == null || !folder.isDirectory()) { status.setText(L("ip.no_folder")); Toolkit.getDefaultToolkit().beep(); return; }
+            if (target.exists() && ask(this, style, "ip.replace_title", fmt("ip.replace_confirm", target.getName()), 1, "ip.replace", "cancel") != 0) return;
+            result = target;
+            current = folder.getAbsoluteFile();
             remember();
             dispose();
         }
@@ -539,9 +563,8 @@ public final class ImagePicker {
                             BufferedImage source = ImageLoader.read(file);
                             details.put(file.getPath() + "|" + file.lastModified(), new Details(source.getWidth(), source.getHeight(), ImageLoader.formatName(file)));
                             thumbs.put(key, downscale(source, THUMB_MAX));
-                        } catch (IOException | RuntimeException | OutOfMemoryError exception) {
-                            thumbs.put(key, new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB));   // unreadable: remember it, do not retry every repaint
-                        } finally {
+                        } catch (IOException | RuntimeException | OutOfMemoryError exception) { thumbs.put(key, new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)); }
+                        finally {
                             loading.remove(key);
                             SwingUtilities.invokeLater(grid::repaint);
                         }

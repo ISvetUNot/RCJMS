@@ -671,6 +671,91 @@ public final class EditorKit {
     }
     //endregion
 
+    //region Slot Strip
+    public static class SlotStrip extends JComponent {
+        public static final int COUNT = 5;
+        private static final int GAP = 4;
+        private final java.awt.image.BufferedImage[] thumbs = new java.awt.image.BufferedImage[COUNT];
+        private final boolean[] animated = new boolean[COUNT];
+        private final java.util.function.IntConsumer onClick;
+        private int hover = -1;
+
+        public SlotStrip(java.util.function.IntConsumer onClick) {
+            this.onClick = onClick;
+            setOpaque(false);
+            setPreferredSize(new Dimension(100, 40));
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            ToolTipManager.sharedInstance().registerComponent(this);
+            MouseAdapter mouse = new MouseAdapter() {
+                @Override public void mouseMoved(MouseEvent event) { setHover(slotAt(event.getX(), event.getY())); }
+                @Override public void mouseExited(MouseEvent event) { setHover(-1); }
+                @Override public void mouseClicked(MouseEvent event) {
+                    int slot = slotAt(event.getX(), event.getY());
+                    if (slot >= 0 && SwingUtilities.isLeftMouseButton(event)) SlotStrip.this.onClick.accept(slot);
+                }
+            };
+            addMouseListener(mouse);
+            addMouseMotionListener(mouse);
+        }
+        public void setThumb(int slot, java.awt.image.BufferedImage image) { if (slot >= 0 && slot < COUNT) { thumbs[slot] = image; repaint(); } }
+        public void setAnimated(int slot, boolean value) { if (slot >= 0 && slot < COUNT && animated[slot] != value) { animated[slot] = value; repaint(); } }
+
+        private int cell() { return Math.max(8, Math.min(getHeight(), (getWidth() - GAP * (COUNT - 1)) / COUNT)); }
+        private int originX() { int total = cell() * COUNT + GAP * (COUNT - 1); return Math.max(0, (getWidth() - total) / 2); }
+        private int slotAt(int x, int y) {
+            int size = cell(), relative = x - originX();
+            if (relative < 0 || y < 0 || y >= size) return -1;
+            int index = relative / (size + GAP);
+            return index < COUNT && relative - index * (size + GAP) < size ? index : -1;
+        }
+        private void setHover(int slot) { if (slot != hover) { hover = slot; repaint(); } }
+        @Override public String getToolTipText(MouseEvent event) {
+            int slot = slotAt(event.getX(), event.getY());
+            return slot < 0 ? null : fmt(thumbs[slot] == null ? "slot.tip_empty" : "slot.tip_filled", slot + 1);
+        }
+
+        @Override protected void paintComponent(Graphics graphics) {
+            Graphics2D g2d = smooth(graphics);
+            int size = cell(), x0 = originX();
+            for (int i = 0; i < COUNT; i++) {
+                int x = x0 + i * (size + GAP);
+                boolean over = i == hover, filled = thumbs[i] != null;
+                g2d.setColor(CANVAS_BG);
+                g2d.fillRoundRect(x, 0, size, size, 8, 8);
+                if (filled) {
+                    java.awt.image.BufferedImage image = thumbs[i];
+                    int box = size - 6;
+                    double scale = Math.min((double) box / image.getWidth(), (double) box / image.getHeight());
+                    if (scale >= 1) scale = Math.max(1, Math.floor(scale));
+                    int dw = Math.max(1, (int) Math.round(image.getWidth() * scale)), dh = Math.max(1, (int) Math.round(image.getHeight() * scale));
+                    g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, scale >= 1 ? RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR : RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    g2d.drawImage(image, x + (size - dw) / 2, (size - dh) / 2, dw, dh, null);
+                    g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                } else Glyph.PLUS.paint(g2d, x + size * 0.28, size * 0.28, size * 0.44, over ? HILITE : MUTED);
+                g2d.setColor(over ? HILITE : filled ? OK : CARD_LINE);
+                g2d.setStroke(new BasicStroke(over ? 1.8f : 1.2f));
+                g2d.drawRoundRect(x, 0, size - 1, size - 1, 8, 8);
+                if (animated[i]) {
+                    int sx = x + size - 13, sy = 4;
+                    g2d.setColor(new Color(0, 0, 0, 170));
+                    g2d.fillRoundRect(sx - 2, sy - 2, 13, 13, 6, 6);
+                    g2d.setColor(TEXT);
+                    g2d.fillPolygon(new int[]{sx + 1, sx + 1, sx + 8}, new int[]{sy, sy + 8, sy + 4}, 3);
+                }
+                String number = String.valueOf(i + 1);
+                g2d.setFont(font(10f, true));
+                FontMetrics metrics = g2d.getFontMetrics();
+                int tw = metrics.stringWidth(number) + 6;
+                g2d.setColor(new Color(0, 0, 0, 170));
+                g2d.fillRoundRect(x + 2, size - 15, tw, 13, 6, 6);
+                g2d.setColor(TEXT);
+                g2d.drawString(number, x + 5, size - 5);
+            }
+            g2d.dispose();
+        }
+    }
+    //endregion
+
     //region Hint Bar
     public enum Tone { INFO, OK, WARN, BAD }
     public static class HintBar extends JComponent {

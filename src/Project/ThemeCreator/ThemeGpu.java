@@ -7,9 +7,7 @@ import java.awt.Graphics2D;
 import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
 final class ThemeGpu {
     //region Variables
@@ -17,7 +15,13 @@ final class ThemeGpu {
     private static final int SEGMENTS = 96;
     private static final int DOT_SEGMENTS = 24;
     private static final double[] UNIT_COS = new double[DOT_SEGMENTS], UNIT_SIN = new double[DOT_SEGMENTS];
+    private static final double[] SEG_COS = new double[SEGMENTS], SEG_SIN = new double[SEGMENTS];
     static {
+        for (int i = 0; i < SEGMENTS; i++) {
+            double t = Math.toRadians(360.0 * i / SEGMENTS);
+            SEG_COS[i] = Math.cos(t);
+            SEG_SIN[i] = Math.sin(t);
+        }
         for (int i = 0; i < DOT_SEGMENTS; i++) {
             double t = Math.toRadians(360.0 * i / DOT_SEGMENTS);
             UNIT_COS[i] = Math.cos(t);
@@ -29,6 +33,8 @@ final class ThemeGpu {
     private static volatile boolean enabled = !"false".equalsIgnoreCase(System.getProperty("theme.gpu"));
     private static final int MAX_SIDE = 8192;
     private static volatile boolean failed;
+    private static final ThreadLocal<Triangles> TRIANGLES = ThreadLocal.withInitial(Triangles::new);
+    private static int verifiedFrames;
     //endregion
     //endregion
 
@@ -58,6 +64,10 @@ final class ThemeGpu {
 
     static List<double[]> ellipse(double cx, double cy, double rx, double ry, double start, double extent, int n) {
         List<double[]> out = new ArrayList<>();
+        if (start == 0 && extent == 360 && n == SEGMENTS) {
+            for (int i = 0; i < SEGMENTS; i++) out.add(new double[]{cx + rx * SEG_COS[i], cy - ry * SEG_SIN[i]});
+            return out;
+        }
         for (int i = 0; i <= n; i++) {
             if (extent == 360 && i == n) break;
             double t = Math.toRadians(start + extent * i / n);
@@ -170,6 +180,11 @@ final class ThemeGpu {
         private int n;
 
         int count() { return n / 6; }
+        void clear() {
+            n = 0;
+            if (data.length > (1 << 22)) data = new float[6 * 3 * 256];
+        }
+        void addDevice(double x, double y, float[] col) { put((float) x, (float) y, col); }
         void add(AffineTransform affineTransform, double x, double y, float[] col) {
             put((float) (affineTransform.getScaleX() * x + affineTransform.getShearX() * y + affineTransform.getTranslateX()),
                 (float) (affineTransform.getShearY() * x + affineTransform.getScaleY() * y + affineTransform.getTranslateY()), col);
@@ -202,7 +217,8 @@ final class ThemeGpu {
 
         AffineTransform toTarget = AffineTransform.getTranslateInstance(-ox, -oy);
         toTarget.concatenate(base);
-        Triangles tris = new Triangles();
+        Triangles tris = TRIANGLES.get();
+        tris.clear();
         for (ThemeObject themeObject : frame.order) {
             AffineTransform world = frame.world.get(themeObject.id);
             if (world == null) continue;
@@ -212,8 +228,10 @@ final class ThemeGpu {
         }
         try {
             BufferedImage img = gpu.render(tris.data, tris.count(), tw, th);
-            if (tris.count() > 0 && uniform(img))
-                throw new IllegalStateException("the GPU returned an empty or white frame for " + tris.count() + " triangles");
+            if (tris.count() > 0 && verifiedFrames < 30) {
+                if (uniform(img)) throw new IllegalStateException("the GPU returned an empty or white frame for " + tris.count() + " triangles");
+                verifiedFrames++;
+            }
             AffineTransform saved = g2d.getTransform();
             g2d.setTransform(new AffineTransform());
             g2d.drawImage(img, ox, oy, null);
@@ -287,10 +305,12 @@ final class ThemeGpu {
         Color plain = solid != null ? solid : grad == null ? withAlpha(p) : null;
         if (grad != null) shapeTriangles = cut(shapeTriangles, grad.lines());
         float[] solidColor = grad == null ? premult(plain) : null;
+        float[] scratch = grad == null ? null : new float[4];
         for (int i = 0; i + 2 < shapeTriangles.size(); i += 3) {
             for (int k = 0; k < 3; k++) {
                 double[] v = shapeTriangles.get(i + k);
-                triangles.add(affineTransform, v[0], v[1], solidColor != null ? solidColor : premult(grad.at(v[1])));
+                if (grad != null) grad.atInto(v[1], scratch);
+                triangles.add(affineTransform, v[0], v[1], solidColor != null ? solidColor : scratch);
             }
         }
     }
@@ -303,19 +323,23 @@ final class ThemeGpu {
         Color inner = new Color(color.getRed(), color.getGreen(), color.getBlue(), a);
         Color mid = new Color(color.getRed(), color.getGreen(), color.getBlue(), a * 3 / 4);
         Color clear = new Color(color.getRed(), color.getGreen(), color.getBlue(), 0);
-        List<double[]> r1 = circle(centre[0], centre[1], r / 2);
-        List<double[]> r2 = circle(centre[0], centre[1], r);
+        float[] pInner = premult(inner), pMid = premult(mid), pClear = premult(clear);
+        double half = r / 2;
         for (int i = 0; i < SEGMENTS; i++) {
             int j = (i + 1) % SEGMENTS;
-            triangles.addDevice(centre, premult(inner));
-            triangles.addDevice(r1.get(i), premult(mid));
-            triangles.addDevice(r1.get(j), premult(mid));
-            triangles.addDevice(r1.get(i), premult(mid));
-            triangles.addDevice(r2.get(i), premult(clear));
-            triangles.addDevice(r2.get(j), premult(clear));
-            triangles.addDevice(r1.get(i), premult(mid));
-            triangles.addDevice(r2.get(j), premult(clear));
-            triangles.addDevice(r1.get(j), premult(mid));
+            double r1ix = centre[0] + half * SEG_COS[i], r1iy = centre[1] - half * SEG_SIN[i];
+            double r1jx = centre[0] + half * SEG_COS[j], r1jy = centre[1] - half * SEG_SIN[j];
+            double r2ix = centre[0] + r * SEG_COS[i], r2iy = centre[1] - r * SEG_SIN[i];
+            double r2jx = centre[0] + r * SEG_COS[j], r2jy = centre[1] - r * SEG_SIN[j];
+            triangles.addDevice(centre, pInner);
+            triangles.addDevice(r1ix, r1iy, pMid);
+            triangles.addDevice(r1jx, r1jy, pMid);
+            triangles.addDevice(r1ix, r1iy, pMid);
+            triangles.addDevice(r2ix, r2iy, pClear);
+            triangles.addDevice(r2jx, r2jy, pClear);
+            triangles.addDevice(r1ix, r1iy, pMid);
+            triangles.addDevice(r2jx, r2jy, pClear);
+            triangles.addDevice(r1jx, r1jy, pMid);
         }
     }
     private static void strip(Triangles triangles, List<double[]> outer, List<double[]> inner, Color col, AffineTransform affineTransform, boolean closed) {
@@ -370,6 +394,19 @@ final class ThemeGpu {
                 double t = Math.clamp((y - y0) / (y1 - y0), 0, 1);
                 if (third == null) return mix(first, second, t);
                 return t <= at ? mix(first, second, t / at) : mix(second, third, (t - at) / (1 - at));
+        }
+        void atInto(double y, float[] out) {
+            double t = Math.clamp((y - y0) / (y1 - y0), 0, 1);
+            Color from, to;
+            double u;
+            if (third == null) { from = first; to = second; u = t; }
+            else if (t <= at) { from = first; to = second; u = t / at; }
+            else { from = second; to = third; u = (t - at) / (1 - at); }
+            float alpha = lerp(from.getAlpha(), to.getAlpha(), u) / 255f;
+            out[0] = lerp(from.getRed(), to.getRed(), u) / 255f * alpha;
+            out[1] = lerp(from.getGreen(), to.getGreen(), u) / 255f * alpha;
+            out[2] = lerp(from.getBlue(), to.getBlue(), u) / 255f * alpha;
+            out[3] = alpha;
         }
 
         private static Color mix(Color color, Color b, double t) {

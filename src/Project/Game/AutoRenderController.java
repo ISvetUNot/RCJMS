@@ -4,7 +4,7 @@ public final class AutoRenderController {
     //region Variables
     //region Scale Limits
     public static final double MIN_SCALE = 0.05, MAX_SCALE = 1.0;
-    private static final double SCALE_STEP = 0.01;
+    private static final double SCALE_STEP = 0.05;
     //endregion
     //region Frame Thresholds
     public static final double DROP_BELOW_FPS = 45, FAST_DROP_BELOW_FPS = 30, RAISE_ABOVE_FPS = 150;
