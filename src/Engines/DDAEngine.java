@@ -1,7 +1,7 @@
 package Engines;
 
 import Project.Game.*;
-import Project.Game.SkyCeiling;
+import Project.Gpu.*;
 import Project.Helpers.*;
 import java.awt.*;
 import java.util.function.IntConsumer;
@@ -35,6 +35,7 @@ public final class DDAEngine implements RenderEngine {
     @Override public String qualityHintKey() { return "quality_dda"; }
     @Override public boolean hasHyperbolicGeometry() { return true; }
     @Override public boolean hasOpenCL() { return true; }
+    @Override public boolean supportsGpu(GpuBackend backend) { return backend.isGpu(); }
     //endregion
 
     //region Lifecycle
@@ -48,7 +49,8 @@ public final class DDAEngine implements RenderEngine {
     @Override public void render(RenderFrame frame) {
         fr = frame;
         syncConfig(frame);
-        if (hasOpenCL() && cfgGeometry != MazeGenerator.GeometryMode.WRONG && Gpu.tryRender(frame)) {
+        GpuBackend backend = Accelerator.selected();
+        if (supportsGpu(backend) && cfgGeometry != MazeGenerator.GeometryMode.WRONG && Gpu.tryRender(frame, backend)) {
             copyRenderBuffer(frame);
             return;
         }
@@ -822,25 +824,32 @@ public final class DDAEngine implements RenderEngine {
     //region GPU Acceleration
     static final class Gpu {
         private final String source = Project.OpenCl.KernelSource.load(DDAEngine.class, SkyCeiling.GPU_SOURCE);
-        private static Gpu instance;
-        private static boolean disabled;
+        private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
+        private final GpuBackend backend;
         private static final int DP_COUNT = 12, IP_COUNT = 14;
-        private final GpuProgram program = new GpuProgram(source, "dda_render");
-        private GpuProgram.Buffer maps, grid, meta, portals, camX, dp, ip, out, wall, finish, floor, ceil;
+        private ComputeDevice device;
+        private ComputeDevice.Buffer maps, grid, meta, portals, camX, out, wall, finish, floor, ceil;
         private int[] wallSrc, finishSrc, floorSrc, ceilSrc;
 
-        static boolean tryRender(RenderFrame renderFrame) { synchronized (GpuRuntime.LOCK) { return tryRenderLocked(renderFrame); } }
-        private static boolean tryRenderLocked(RenderFrame renderFrame) {
-            if (disabled || GpuRuntime.session() == null) return false;
+        private Gpu(GpuBackend backend) { this.backend = backend; }
+        static boolean tryRender(RenderFrame renderFrame, GpuBackend backend) {
+            synchronized (GpuRuntime.LOCK) { return instances.computeIfAbsent(backend, Gpu::new).tryRenderLocked(renderFrame); }
+        }
+        private boolean tryRenderLocked(RenderFrame renderFrame) {
+            if (Accelerator.failed(backend, ID)) return false;
+            if (backend == GpuBackend.OPENCL && GpuRuntime.session() == null) return false;
             try {
-                if (instance == null) instance = new Gpu();
-                instance.render(renderFrame);
+                if (device == null) device = Accelerator.open(backend, source, "dda_render", HlslSource.load(DDAEngine.class));
+                render(renderFrame);
                 return true;
             }
             catch (RuntimeException | Error exception) {
-                disabled = true;
                 exception.printStackTrace(System.err);
-                Project.OpenCl.GpuRuntime.reportFailure(ID, String.valueOf(exception));
+                if (device != null) {
+                    try { device.close(); } catch (RuntimeException ignored) { }
+                    device = null;
+                }
+                Accelerator.reportFailure(backend, ID, String.valueOf(exception));
                 return false;
             }
         }
@@ -851,44 +860,47 @@ public final class DDAEngine implements RenderEngine {
             if (renderFrame.cameraXCache == null || renderFrame.cameraXCache.length < width) throw new IllegalStateException("camera cache too small");
 
             Scene scene = Scene.of(renderFrame);
-            maps = ensure(maps, 4L * scene.maps.length);
-            grid = ensure(grid, 4L * scene.grid.length);
-            meta = ensure(meta, 4L * scene.meta.length);
-            portals = ensure(portals, 4L * scene.portals.length);
-            camX = ensure(camX, 4L * width);
-            dp = ensure(dp, 4L * DP_COUNT);
-            ip = ensure(ip, 4L * IP_COUNT);
-            out = ensure(out, 4L * width * height);
+            maps = ensure(maps, scene.maps.length, ComputeDevice.Kind.INT);
+            grid = ensure(grid, scene.grid.length, ComputeDevice.Kind.INT);
+            meta = ensure(meta, scene.meta.length, ComputeDevice.Kind.INT);
+            portals = ensure(portals, scene.portals.length, ComputeDevice.Kind.INT);
+            camX = ensure(camX, width, ComputeDevice.Kind.FLOAT);
+            out = ensureOutput(out, (long) width * height);
 
-            program.write(maps, scene.maps, scene.maps.length);
-            program.write(grid, scene.grid, scene.grid.length);
-            program.write(meta, scene.meta, scene.meta.length);
-            program.write(portals, scene.portals, scene.portals.length);
-            program.write(camX, java.util.Arrays.copyOf(renderFrame.cameraXCache, width), width);
-            program.write(dp, cameraParams(renderFrame, width, height), DP_COUNT);
-            program.write(ip, ipValues(renderFrame, scene, width, height), IP_COUNT);
+            device.upload(maps, scene.maps, scene.maps.length);
+            device.upload(grid, scene.grid, scene.grid.length);
+            device.upload(meta, scene.meta, scene.meta.length);
+            device.upload(portals, scene.portals, scene.portals.length);
+            device.upload(camX, java.util.Arrays.copyOf(renderFrame.cameraXCache, width), width);
 
-            GpuProgram.Buffer before = wall;
-            wall = ensure(wall, 4L * renderFrame.wallTexture.pixels().length);
-            if (wall != before || renderFrame.wallTexture.pixels() != wallSrc) { wallSrc = renderFrame.wallTexture.pixels(); program.write(wall, wallSrc, wallSrc.length); }
+            ComputeDevice.Buffer before = wall;
+            wall = ensure(wall, renderFrame.wallTexture.pixels().length, ComputeDevice.Kind.INT);
+            if (wall != before || renderFrame.wallTexture.pixels() != wallSrc) { wallSrc = renderFrame.wallTexture.pixels(); device.upload(wall, wallSrc, wallSrc.length); }
             before = finish;
-            finish = ensure(finish, 4L * renderFrame.finishTexture.pixels().length);
-            if (finish != before || renderFrame.finishTexture.pixels() != finishSrc) { finishSrc = renderFrame.finishTexture.pixels(); program.write(finish, finishSrc, finishSrc.length); }
+            finish = ensure(finish, renderFrame.finishTexture.pixels().length, ComputeDevice.Kind.INT);
+            if (finish != before || renderFrame.finishTexture.pixels() != finishSrc) { finishSrc = renderFrame.finishTexture.pixels(); device.upload(finish, finishSrc, finishSrc.length); }
             before = floor;
-            floor = ensure(floor, 4L * renderFrame.floorTexture.pixels().length);
-            if (floor != before || renderFrame.floorTexture.pixels() != floorSrc) { floorSrc = renderFrame.floorTexture.pixels(); program.write(floor, floorSrc, floorSrc.length); }
+            floor = ensure(floor, renderFrame.floorTexture.pixels().length, ComputeDevice.Kind.INT);
+            if (floor != before || renderFrame.floorTexture.pixels() != floorSrc) { floorSrc = renderFrame.floorTexture.pixels(); device.upload(floor, floorSrc, floorSrc.length); }
             before = ceil;
-            ceil = ensure(ceil, 4L * renderFrame.ceilingTexture.pixels().length);
-            if (ceil != before || renderFrame.ceilingTexture.pixels() != ceilSrc) { ceilSrc = renderFrame.ceilingTexture.pixels(); program.write(ceil, ceilSrc, ceilSrc.length); }
+            ceil = ensure(ceil, renderFrame.ceilingTexture.pixels().length, ComputeDevice.Kind.INT);
+            if (ceil != before || renderFrame.ceilingTexture.pixels() != ceilSrc) { ceilSrc = renderFrame.ceilingTexture.pixels(); device.upload(ceil, ceilSrc, ceilSrc.length); }
 
-            program.run(width, height, maps, grid, meta, portals, wall, finish, floor, ceil, camX, dp, ip, out);
-            program.read(out, renderFrame.renderPixels, width * height);
+            ComputeDevice.Buffer[] inputs = {maps, grid, meta, portals, wall, finish, floor, ceil, camX};
+            device.dispatch(width, height, inputs, out, ipValues(renderFrame, scene, width, height), cameraParams(renderFrame, width, height));
+            device.download(out, renderFrame.renderPixels, width * height);
         }
-        private GpuProgram.Buffer ensure(GpuProgram.Buffer current, long bytes) {
-            long size = Math.max(4L, bytes);
-            if (current != null && current.bytes() == size) return current;
-            if (current != null) program.release(current);
-            return program.buffer(size);
+        private ComputeDevice.Buffer ensure(ComputeDevice.Buffer current, long elements, ComputeDevice.Kind kind) {
+            long size = Math.max(1L, elements);
+            if (current != null && current.elements() == size && current.kind() == kind) return current;
+            if (current != null) device.release(current);
+            return device.buffer(elements, kind);
+        }
+        private ComputeDevice.Buffer ensureOutput(ComputeDevice.Buffer current, long elements) {
+            long size = Math.max(1L, elements);
+            if (current != null && current.elements() == size && current.kind() == ComputeDevice.Kind.INT) return current;
+            if (current != null) device.release(current);
+            return device.outputBuffer(size);
         }
 
         static int[] ipValues(RenderFrame renderFrame, Scene scene, int width, int height) {

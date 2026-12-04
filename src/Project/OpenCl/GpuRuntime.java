@@ -107,5 +107,6 @@ public final class GpuRuntime {
     //region Logging
     public static void setLogSink(Consumer<String> value) { sink = value == null ? System.err::println : value; }
     private static void emit(String line) { sink.accept(line); }
+    public static void log(String line) { emit(line); }
     //endregion
 }

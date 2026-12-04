@@ -1,5 +1,6 @@
 package Project.Game;
 
+import Project.Gpu.*;
 import Project.Helpers.*;
 
 import java.io.IOException;
@@ -23,8 +24,8 @@ final class GameConsoleCommands {
         RenderEngine currentEngine();
         String renderEngineId();
         void setRenderEngineId(String id);
-        boolean openClAcceleration();
-        void setOpenClAcceleration(boolean enabled);
+        GpuBackend gpuBackend();
+        void setGpuBackend(GpuBackend backend);
         void setDetailedLog(boolean enabled);
         void restart(GameView.LevelSpec level);
     }
@@ -40,25 +41,41 @@ final class GameConsoleCommands {
             if (renderEngine.id().equalsIgnoreCase(name) || renderEngine.displayName().equalsIgnoreCase(name)) return renderEngine;
         return null;
     }
-    private static String nameOf(RenderEngine engine) {
-        return engine == null ? "none" : engine.displayName();
+    private static String nameOf(RenderEngine engine) { return engine == null ? "none" : engine.displayName(); }
+    static GpuBackend resolveGpuForSwap(Boolean requested, GpuBackend saved) {
+        if (requested == null) return saved;
+        if (!requested) return GpuBackend.NONE;
+        return saved.isGpu() ? saved : GpuBackend.OPENCL;
     }
-    static boolean resolveOpenClForSwap(boolean supported, Boolean requested, boolean savedOpenCl) {
-        boolean wanted = requested != null ? requested : savedOpenCl;
-        return wanted && supported;
+    static GpuBackend parseGpu(String text) {
+        return switch (text.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "opencl", "cl" -> GpuBackend.OPENCL;
+            case "vulkan", "vk" -> GpuBackend.VULKAN;
+            case "directx12", "dx12", "d3d12" -> GpuBackend.DIRECTX12;
+            case "directx11", "dx11", "d3d11" -> GpuBackend.DIRECTX11;
+            case "none", "off", "cpu" -> GpuBackend.NONE;
+            default -> throw new IllegalArgumentException("unknown accelerator: " + text + " (use OpenCL, Vulkan, DirectX12, DirectX11 or none)");
+        };
+    }
+    private static String gpuTags(RenderEngine engine) {
+        StringBuilder tags = new StringBuilder();
+        for (GpuBackend backend : GpuBackend.values())
+            if (backend.isGpu() && engine.supportsGpu(backend)) tags.append(tags.isEmpty() ? "  [" : ", ").append(backend.label());
+        return tags.isEmpty() ? "" : tags.append(']').toString();
     }
     private void reportGpuState(RenderEngine engine) {
-        if (engine == null || !host.openClAcceleration() || !engine.hasOpenCL()) return;
-        Project.OpenCl.GpuRuntime.Health health = Project.OpenCl.GpuRuntime.healthFor(engine.openClKey());
+        GpuBackend backend = host.gpuBackend();
+        if (engine == null || !backend.isGpu() || !engine.supportsGpu(backend)) return;
+        Project.OpenCl.GpuRuntime.Health health = Accelerator.healthFor(backend, engine.openClKey());
         if (health == Project.OpenCl.GpuRuntime.Health.UNAVAILABLE)
-            host.console().log(DevConsole.Level.WARN, "GPU is not usable: " + Project.OpenCl.GpuRuntime.reasonFor(engine.openClKey()));
-        else if (health == Project.OpenCl.GpuRuntime.Health.PROBING) host.console().log(DevConsole.Level.INFO, "GPU is still being checked");
+            host.console().log(DevConsole.Level.WARN, backend.label() + " is not usable: " + Accelerator.reasonFor(backend, engine.openClKey()));
+        else if (health == Project.OpenCl.GpuRuntime.Health.PROBING) host.console().log(DevConsole.Level.INFO, backend.label() + " is still being checked");
     }
-    private void persistSettings(String engineId, boolean openCl) {
+    private void persistSettings(String engineId, GpuBackend gpu) {
         try {
             SaveData.Data data = SaveData.loadSettings();
             SaveData.saveSettings(data.language, data.theme, data.renderScale, data.vsync, engineId,
-                    data.renderEngineQuality, data.windowWidth, data.windowHeight, data.fullscreen, openCl);
+                    data.renderEngineQuality, data.windowWidth, data.windowHeight, data.fullscreen, gpu);
             host.console().log(DevConsole.Level.INFO, "saved to the settings file");
         } catch (IOException exception) { throw new IllegalArgumentException("could not save settings: " + exception.getMessage()); }
     }
@@ -71,9 +88,10 @@ final class GameConsoleCommands {
             for (String line : host.console().helpLines()) args.info("  " + line);
             args.info("options start with a dash; -s saves a change to the settings file");
         });
-        host.console().register("engine", "engine [<name>] [-l] [-on|-off](openCL) [-s]  (no name: current engine, -l: list engines)", this::engineCommand);
+        host.console().register("engine", "engine [<name>] [-l] [-on|-off](accelerator) [-s]  (no name: current engine, -l: list engines)", this::engineCommand);
         host.console().register("log", "log [-s] [-c] [-f [-off]]  (-s: save the terminal to a file, -c: clear the terminal, -f: detailed logs on, -f -off: off)", this::logCommand);
-        host.console().register("openCL", "openCL [-on|-off] [-s]  (no option: show the state)", this::openClCommand);
+        host.console().register("gpu", "gpu [<OpenCL|Vulkan|DirectX12|DirectX11|none>] [-s]  (no name: show the accelerator)", this::gpuCommand);
+        host.console().register("openCL", "openCL [-on|-off] [-s]  (no option: show the state; -on: OpenCL, -off: none)", this::openClCommand);
         host.console().register("pause", "pause", args -> {
             if (host.busy()) throw new IllegalArgumentException("the level is still loading");
             if (host.paused()) args.info("already paused");
@@ -89,11 +107,12 @@ final class GameConsoleCommands {
         host.console().alias("--rs", "restart");
         host.console().register("status", "status", args -> {
             RenderEngine engine = host.currentEngine();
+            GpuBackend backend = host.gpuBackend();
             args.info("engine: " + (engine == null ? "none" : engine.id() + " (" + engine.displayName() + ")"));
-            args.info("OpenCL acceleration: " + (host.openClAcceleration() ? "ON" : "OFF"));
-            if (engine != null && host.openClAcceleration() && engine.hasOpenCL()) {
-                Project.OpenCl.GpuRuntime.Health health = Project.OpenCl.GpuRuntime.healthFor(engine.openClKey());
-                String reason = Project.OpenCl.GpuRuntime.reasonFor(engine.openClKey());
+            args.info("accelerator: " + backend.label());
+            if (engine != null && backend.isGpu() && engine.supportsGpu(backend)) {
+                Project.OpenCl.GpuRuntime.Health health = Accelerator.healthFor(backend, engine.openClKey());
+                String reason = Accelerator.reasonFor(backend, engine.openClKey());
                 args.info("GPU: " + health + (reason.isEmpty() ? "" : " (" + reason + ")"));
             }
             args.info("paused: " + (host.paused() ? "yes" : "no") + ", loading: " + (host.busy() ? "yes" : "no"));
@@ -126,8 +145,8 @@ final class GameConsoleCommands {
         RenderEngine engine = host.currentEngine();
         if (geometry == MazeGenerator.GeometryMode.WRONG && (engine == null || !engine.hasHyperbolicGeometry()))
             throw new IllegalArgumentException("engine " + nameOf(engine) + " does not support WRONG geometry (-g2)");
-        if (geometry == MazeGenerator.GeometryMode.WRONG && host.openClAcceleration())
-            args.warn("OpenCL is not used in WRONG geometry; it applies again in other geometries");
+        if (geometry == MazeGenerator.GeometryMode.WRONG && host.gpuBackend().isGpu())
+            args.warn("the GPU is not used in WRONG geometry; it applies again in other geometries");
         if (engine != null && !engine.supportsMapSize(width, height))
             args.warn("engine " + engine.displayName() + " does not support " + width + "x" + height + ", another engine may draw the frame");
         args.info("restarting: " + width + "x" + height + ", " + (floors > 1 ? floors + " floors" : "one floor") + ", "
@@ -179,29 +198,44 @@ final class GameConsoleCommands {
         if (clear) host.console().clearLog();
         if (file != null) args.info("terminal saved to " + file);
     }
+    private void gpuCommand(DevConsole.Args args) {
+        boolean save = args.flag("-s");
+        java.util.List<String> values = args.values();
+        if (values.isEmpty()) {
+            if (save) throw new IllegalArgumentException("-s needs an accelerator name");
+            args.info("accelerator: " + host.gpuBackend().label());
+            reportGpuState(host.currentEngine());
+            return;
+        }
+        if (values.size() > 1) throw new IllegalArgumentException("unexpected argument: " + values.get(1));
+        applyGpu(args, parseGpu(values.getFirst()), save);
+    }
     private void openClCommand(DevConsole.Args args) {
         boolean on = args.flag("-on");
         boolean off = args.flag("-off");
         boolean save = args.flag("-s");
         if (!args.values().isEmpty()) throw new IllegalArgumentException("unexpected argument: " + args.values().getFirst());
         if (on && off) throw new IllegalArgumentException("use either -on or -off, not both");
-        RenderEngine engine = host.currentEngine();
-        if (on && host.geometry() == MazeGenerator.GeometryMode.WRONG) {
-            args.warn("OpenCL is not used in WRONG geometry: the GPU path renders only Euclidean and looped maps");
-            throw new IllegalArgumentException("cannot turn OpenCL ON in WRONG geometry (-g2)");
-        }
         if (!on && !off) {
             if (save) throw new IllegalArgumentException("-s needs -on or -off");
-            args.info("OpenCL acceleration: " + (host.openClAcceleration() ? "ON" : "OFF"));
-            reportGpuState(engine);
+            args.info("accelerator: " + host.gpuBackend().label());
+            reportGpuState(host.currentEngine());
             return;
         }
-        if (on && (engine == null || !engine.hasOpenCL()))
-            throw new IllegalArgumentException("engine " + nameOf(engine) + " has no OpenCL path, OpenCL stays OFF");
-        host.setOpenClAcceleration(on);
-        args.info("OpenCL acceleration " + (on ? "ON" : "OFF"));
+        applyGpu(args, on ? GpuBackend.OPENCL : GpuBackend.NONE, save);
+    }
+    private void applyGpu(DevConsole.Args args, GpuBackend backend, boolean save) {
+        RenderEngine engine = host.currentEngine();
+        if (backend.isGpu() && host.geometry() == MazeGenerator.GeometryMode.WRONG) {
+            args.warn("the GPU path renders only Euclidean and looped maps; WRONG geometry (-g2) uses the CPU");
+            throw new IllegalArgumentException("cannot turn " + backend.label() + " ON in WRONG geometry (-g2)");
+        }
+        if (backend.isGpu() && (engine == null || !engine.supportsGpu(backend)))
+            throw new IllegalArgumentException("engine " + nameOf(engine) + " has no " + backend.label() + " path, " + backend.label() + " stays OFF");
+        host.setGpuBackend(backend);
+        args.info("accelerator " + backend.label());
         reportGpuState(engine);
-        if (save) persistSettings(host.renderEngineId(), on);
+        if (save) persistSettings(host.renderEngineId(), backend);
     }
     private void engineCommand(DevConsole.Args args) {
         boolean list = args.flag("-l");
@@ -214,12 +248,12 @@ final class GameConsoleCommands {
         if (list) {
             if (!values.isEmpty() || on || off || save) throw new IllegalArgumentException("-l only lists the engines");
             for (RenderEngine renderEngine : RenderEngines.all())
-                args.info((renderEngine == current ? "* " : "  ") + renderEngine.id() + " = " + renderEngine.displayName() + (renderEngine.hasOpenCL() ? "  [OpenCL]" : ""));
+                args.info((renderEngine == current ? "* " : "  ") + renderEngine.id() + " = " + renderEngine.displayName() + gpuTags(renderEngine));
             return;
         }
         if (values.isEmpty() && !on && !off && !save) {
             if (current == null) { args.info("engine: none"); return; }
-            args.info("engine: " + current.id() + " (" + current.displayName() + "), OpenCL acceleration " + (host.openClAcceleration() ? "ON" : "OFF"));
+            args.info("engine: " + current.id() + " (" + current.displayName() + "), accelerator " + host.gpuBackend().label());
             reportGpuState(current);
             return;
         }
@@ -230,23 +264,23 @@ final class GameConsoleCommands {
         if (target == null) throw new IllegalArgumentException("unknown engine: " + values.getFirst() + " (see engine -l)");
         Boolean requested = on ? Boolean.TRUE : off ? Boolean.FALSE : null;
         if (on && host.geometry() == MazeGenerator.GeometryMode.WRONG) {
-            args.warn("OpenCL is not used in WRONG geometry: the GPU path renders only Euclidean and looped maps");
-            throw new IllegalArgumentException("cannot turn OpenCL ON in WRONG geometry (-g2)");
+            args.warn("the GPU is not used in WRONG geometry: the GPU path renders only Euclidean and looped maps");
+            throw new IllegalArgumentException("cannot turn the GPU ON in WRONG geometry (-g2)");
         }
 
         host.setRenderEngineId(target.id());
-        boolean savedOpenCl = SaveData.loadSettings().openCl;
-        boolean resolved = resolveOpenClForSwap(target.hasOpenCL(), requested, savedOpenCl);
-        if (requested != null && requested && !target.hasOpenCL())
-            args.warn("engine " + target.displayName() + " has no OpenCL path, OpenCL stays OFF");
-        else if (requested == null && savedOpenCl && !target.hasOpenCL())
-            args.info("saved OpenCL setting is ON, but engine " + target.displayName() + " has no OpenCL path: OFF");
-        host.setOpenClAcceleration(resolved);
+        GpuBackend saved = SaveData.loadSettings().gpu;
+        GpuBackend resolved = resolveGpuForSwap(requested, saved);
+        if (resolved.isGpu() && !target.supportsGpu(resolved)) {
+            if (requested != null) args.warn("engine " + target.displayName() + " has no " + resolved.label() + " path, the CPU is used");
+            else args.info("saved accelerator is " + resolved.label() + ", but engine " + target.displayName() + " has no such path: the CPU is used");
+        }
+        host.setGpuBackend(resolved);
         if (!target.supportsMapSize(host.mapWidth(), host.mapHeight()))
             args.warn("engine " + target.displayName() + " does not support this map size, another engine may draw the frame");
-        args.info("engine: " + target.id() + " (" + target.displayName() + "), OpenCL acceleration " + (host.openClAcceleration() ? "ON" : "OFF"));
+        args.info("engine: " + target.id() + " (" + target.displayName() + "), accelerator " + host.gpuBackend().label());
         reportGpuState(target);
-        if (save) persistSettings(target.id(), host.openClAcceleration());
+        if (save) persistSettings(target.id(), host.gpuBackend());
     }
     //endregion
 

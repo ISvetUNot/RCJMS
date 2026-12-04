@@ -41,6 +41,11 @@
 // ---------- MAIN MENU (mm.) ----------
 "controls" = "УПРАВЛЕНИЕ";
 "engine_creator_title" = "Render Engine Creator — создание движка рендера";
+"mm.gpu_caption" = "Ускоритель";
+"mm.gpu_hint" = "Рисует на GPU, если доступен. Нет = процессор.";
+"mm.gpu_reason" = "Не работает: %s";
+"mm.gpu_unavailable" = "Ускоритель здесь использовать нельзя. Подробности в консоли.";
+"mm.gpu_unsupported" = "Недоступно: у этого движка нет пути для этого ускорителя.";
 "mm.3d_mode" = "ЭТАЖИ";
 "mm.advanced" = "ДОПОЛНИТЕЛЬНО";
 "mm.back" = "НАЗАД";
@@ -72,11 +77,6 @@
 "mm.no_ceiling" = "No Ceiling";
 "mm.no_ceiling_hint" = "Звёзды и луна вместо потолка.";
 "mm.no_engines" = "Движки рендеринга не найдены. Добавьте движок в пакет Engines и перезапустите игру.";
-"mm.opencl" = "Ускорение OpenCL";
-"mm.opencl_hint" = "GPU, если доступен. Выкл. = процессор.";
-"mm.opencl_reason" = "Не работает: %s";
-"mm.opencl_unavailable" = "GPU здесь использовать нельзя. Подробности в консоли.";
-"mm.opencl_unsupported" = "Недоступно: у этого движка нет пути OpenCL.";
 "mm.page_display" = "ЭКРАН";
 "mm.page_gameplay" = "ГЕЙМПЛЕЙ";
 "mm.page_interface" = "ИНТЕРФЕЙС";
@@ -2014,3 +2014,36 @@
 "te.frames_short" = "кадр.";
 "te.weight_tip" = "Вес каждой текстуры в памяти: столько загружает игра";
 "te.exported_first" = "Экспортирован первый кадр: %s";
+
+/* Texture layers */
+"te.layers" = "Слои";
+"te.layer_props" = "Свойства слоя";
+"te.layer_tools" = "Инструменты слоя";
+"te.tool_move" = "Двигать";
+"te.tool_rotate" = "Вращать";
+"te.tool_scale" = "Масштаб";
+"te.tool_rect" = "Рамка";
+"te.hint_move" = "Перемещение: тяни стрелки или сам слой. Стрелки на клавиатуре сдвигают на 1 px, с Shift на 10 px.";
+"te.hint_rotate" = "Вращение: тяни кольцо вокруг слоя. Shift привязывает к 15 градусам.";
+"te.hint_scale" = "Масштаб: тяни красную и зелёную ручки, а центральную для равномерного масштаба.";
+"te.hint_rect" = "Рамка: тяни углы и стороны, противоположная сторона остаётся на месте. Shift сохраняет пропорции.";
+"te.layer_add" = "Добавить пустой слой";
+"te.layer_import" = "Импортировать картинку как новый слой";
+"te.layer_duplicate" = "Дублировать слой";
+"te.layer_delete" = "Удалить слой";
+"te.layer_up" = "Поднять слой";
+"te.layer_down" = "Опустить слой";
+"te.layer_smooth" = "Сглаживание краёв";
+"te.layer_pick" = "Выбери слой, чтобы двигать его (M, E, R, T)";
+"te.layer_locked" = "У анимированной текстуры нет слоёв";
+"te.layer_background" = "Фон";
+"te.l_x" = "X";
+"te.l_y" = "Y";
+"te.l_rot" = "Угол";
+"te.l_op" = "Непр";
+"te.l_sx" = "Мx";
+"te.l_sy" = "Мy";
+"te.layer_default_name" = "Слой %d";
+"te.layer_copy_name" = "%s копия";
+"te.layer_imported" = "Слой импортирован: %d×%d";
+"te.layers_short" = "слоёв";

@@ -1,10 +1,10 @@
 package Project.Game;
 
+import Project.Gpu.*;
 import Project.Core.*;
 import Project.Helpers.Settings;
 
 import Project.*;
-import Project.Helpers.FontCache;
 import Project.MainMenu.MainMenuView;
 import Project.RCJMS;
 import Project.TextureEditor.*;
@@ -75,7 +75,8 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
     private WindowListener windowWatcher;
     //endregion
     //region Render Buffers
-    private BufferedImage bufferedImage, renderImage;
+    private BufferedImage bufferedImage;
+    private BufferedImage renderImage;
     private int[] pixels;
     private int[] renderPixels;
     //PUXELS
@@ -89,7 +90,6 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
     //region Render Settings
     private static volatile double renderScale = 1.0;
     private static volatile boolean vsync = false;
-    private static volatile boolean openClAcceleration = true;
     private static volatile String renderEngineId = "";
     private static volatile int renderQualitySetting = 1;
     private final AutoRenderController autoRender = new AutoRenderController();
@@ -330,9 +330,13 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
             consoleReady = true;
             new GameConsoleCommands(new ConsoleBridge()).register();
             eachModule(feature -> feature.onConsoleReady(gameContext));
-            Project.OpenCl.GpuRuntime.setLogSink(line -> console.log(line.contains("disabled") || line.contains("unavailable") ? DevConsole.Level.WARN : DevConsole.Level.INFO, line));
+            Project.OpenCl.GpuRuntime.setLogSink(line -> {
+                boolean warning = line.contains("disabled") || line.contains("unavailable");
+                if (verboseLog || warning)
+                    console.log(warning ? DevConsole.Level.WARN : DevConsole.Level.INFO, line);
+            });
             console.log(DevConsole.Level.INFO, "developer console: press ~ and type --help");
-            console.log(DevConsole.Level.INFO, "engine " + renderEngineId + ", OpenCL acceleration " + (openClAcceleration ? "ON" : "OFF"));
+            console.log(DevConsole.Level.INFO, "engine " + renderEngineId + ", accelerator " + Accelerator.selected().label());
         }
         gameThread = new Thread(this);
         gameThread.start();
@@ -912,7 +916,7 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         }
         applyRenderQuality();
         boolean frozen = isPaused && pauseFreezesWorld && !console.isOpen();
-        int snapshotKey = java.util.Objects.hash(Fov.degrees(), renderEngineId, renderFrame.renderWidth, renderFrame.renderHeight, renderFrame.quality, openClAcceleration, renderFrame.geometry);
+        int snapshotKey = java.util.Objects.hash(Fov.degrees(), renderEngineId, renderFrame.renderWidth, renderFrame.renderHeight, renderFrame.quality, Accelerator.selected(), renderFrame.geometry);
         if (frozen && pauseSnapshot != null && pauseSnapshotKey == snapshotKey && pauseSnapshot.length == pixels.length) System.arraycopy(pauseSnapshot, 0, pixels, 0, pixels.length);
         else {
             renderSelectedEngine();
@@ -962,7 +966,7 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
     private void renderSelectedEngine() {
         syncRenderer(renderFrame);
         RenderEngine engine = resolveRenderEngine();
-        PerfLog.context(engine.id(), renderFrame.renderWidth, renderFrame.renderHeight, renderFrame.quality, openClAcceleration && engine.hasOpenCL());
+        PerfLog.context(engine.id(), renderFrame.renderWidth, renderFrame.renderHeight, renderFrame.quality, Accelerator.selected().isGpu() && engine.supportsGpu(Accelerator.selected()));
         if (!verboseLog) {
             long begun = System.nanoTime();
             engine.render(renderFrame);
@@ -1029,13 +1033,13 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         return engine == null ? new float[]{1f, 1f, 1f} : engine.spriteLight(distance, spriteHyperbolic);
     }
     private void logEngineState(RenderEngine engine) {
-        String key = engine.id() + '|' + GEOMETRY_MODE + '|' + openClAcceleration + '|' + noCeiling + '|' + textMode
+        String key = engine.id() + '|' + GEOMETRY_MODE + '|' + Accelerator.selected() + '|' + noCeiling + '|' + textMode
                 + '|' + renderFrame.renderWidth + 'x' + renderFrame.renderHeight + '|' + renderFrame.quality
                 + '|' + (renderFrame.map3D == null ? 1 : renderFrame.map3D.length) + '|' + mapWidth() + 'x' + mapHeight();
         if (key.equals(detailKey)) return;
         detailKey = key;
         console.log(DevConsole.Level.INFO, "[detail] engine " + engine.id() + " (" + engine.displayName() + ")"
-                + ", hasOpenCL " + engine.hasOpenCL() + ", OpenCL setting " + (openClAcceleration ? "ON" : "OFF")
+                + ", accelerator " + Accelerator.selected().label() + " (" + (engine.supportsGpu(Accelerator.selected()) ? "supported" : "CPU only") + ")"
                 + ", geometry " + GEOMETRY_MODE + ", map " + mapWidth() + "x" + mapHeight()
                 + ", floors " + (renderFrame.map3D == null ? 1 : renderFrame.map3D.length)
                 + ", render " + renderFrame.renderWidth + "x" + renderFrame.renderHeight
@@ -1077,11 +1081,8 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
     }
     public static boolean isVSyncEnabled() { return vsync; }
     public static void setVSyncEnabled(boolean enabled) { vsync = enabled; }
-    public static boolean isOpenClAcceleration() { return openClAcceleration; }
-    public static void setOpenClAcceleration(boolean enabled) {
-        openClAcceleration = enabled;
-        Project.OpenCl.GpuRuntime.setEnabled(enabled);
-    }
+    public static GpuBackend getGpuBackend() { return Accelerator.selected(); }
+    public static void setGpuBackend(GpuBackend backend) { Accelerator.select(backend); }
     //endregion
     //region Showcase Frame
     public void setShowcaseCamera(double x, double y, double angle, double pitch, double eyeHeight) {
@@ -1174,10 +1175,11 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         boolean auto = renderQualitySetting == RenderEngineConfig.QUALITY_AUTO;
         String fpsText = "FPS: " + hud.fps() + (auto ? "  AUTO " + Math.round(renderHeight * 100.0 / RCJMS.GAME_HEIGHT) + "%" : "");
         RenderEngine engine = RenderEngines.find(renderEngineId);
-        boolean on = openClAcceleration && engine != null && engine.hasOpenCL();
-        Project.OpenCl.GpuRuntime.Health health = engine == null ? Project.OpenCl.GpuRuntime.Health.OFF : Project.OpenCl.GpuRuntime.healthFor(engine.openClKey());
+        GpuBackend backend = Accelerator.selected();
+        boolean on = backend.isGpu() && engine != null && engine.supportsGpu(backend);
+        Project.OpenCl.GpuRuntime.Health health = engine == null ? Project.OpenCl.GpuRuntime.Health.OFF : Accelerator.healthFor(backend, engine.openClKey());
         Color color = !on ? Color.RED : health == Project.OpenCl.GpuRuntime.Health.READY ? Color.GREEN : health == Project.OpenCl.GpuRuntime.Health.PROBING ? new Color(0xF1C40F) : Color.RED;
-        hud.drawDebug(bufferedImage, fpsText, "OpenCL acceleration: " + (on ? "ON" : "OFF"), color);
+        hud.drawDebug(bufferedImage, fpsText, "GPU: " + (on ? backend.label() : "OFF"), color);
     }
     //endregion
     //region Pause Menu
@@ -1594,8 +1596,8 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         @Override public RenderEngine currentEngine() { return GameView.currentEngine(); }
         @Override public String renderEngineId() { return renderEngineId; }
         @Override public void setRenderEngineId(String id) { renderEngineId = id; }
-        @Override public boolean openClAcceleration() { return openClAcceleration; }
-        @Override public void setOpenClAcceleration(boolean enabled) { GameView.setOpenClAcceleration(enabled); }
+        @Override public GpuBackend gpuBackend() { return GameView.getGpuBackend(); }
+        @Override public void setGpuBackend(GpuBackend backend) { GameView.setGpuBackend(backend); }
         @Override public void setDetailedLog(boolean enabled) {
             verboseLog = enabled;
             detailKey = null;

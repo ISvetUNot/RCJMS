@@ -41,6 +41,11 @@
 // ---------- MAIN MENU (mm.) ----------
 "controls" = "CONTROLS";
 "engine_creator_title" = "Render Engine Creator — build a render engine";
+"mm.gpu_caption" = "Accelerator";
+"mm.gpu_hint" = "Renders on the GPU when available. None = CPU.";
+"mm.gpu_reason" = "Not working: %s";
+"mm.gpu_unavailable" = "The accelerator cannot be used here. Details are in the console.";
+"mm.gpu_unsupported" = "Not available: this engine has no path for this accelerator.";
 "mm.3d_mode" = "FLOORS";
 "mm.advanced" = "ADVANCED OPTIONS";
 "mm.back" = "BACK";
@@ -72,11 +77,6 @@
 "mm.no_ceiling" = "No Ceiling";
 "mm.no_ceiling_hint" = "Stars and a moon instead of the ceiling.";
 "mm.no_engines" = "No render engines found. Add an engine to the Engines package and restart the game.";
-"mm.opencl" = "OpenCL Acceleration";
-"mm.opencl_hint" = "Uses the GPU when available. Off = CPU.";
-"mm.opencl_reason" = "Not working: %s";
-"mm.opencl_unavailable" = "The GPU cannot be used here. Details are in the console.";
-"mm.opencl_unsupported" = "Not available: this engine has no OpenCL path.";
 "mm.page_display" = "DISPLAY";
 "mm.page_gameplay" = "GAMEPLAY";
 "mm.page_interface" = "INTERFACE";
@@ -2013,3 +2013,36 @@
 "te.frames_short" = "fr";
 "te.weight_tip" = "Weight of each texture in memory: what the game loads";
 "te.exported_first" = "Exported the first frame: %s";
+
+/* Texture layers */
+"te.layers" = "Layers";
+"te.layer_props" = "Layer properties";
+"te.layer_tools" = "Layer tools";
+"te.tool_move" = "Move";
+"te.tool_rotate" = "Rotate";
+"te.tool_scale" = "Scale";
+"te.tool_rect" = "Rect";
+"te.hint_move" = "Move: drag the arrows or the layer itself. Arrow keys nudge by 1 px, Shift by 10 px.";
+"te.hint_rotate" = "Rotate: drag the ring around the layer. Shift snaps to 15 degrees.";
+"te.hint_scale" = "Scale: drag the red and green handles, or the centre handle for an even scale.";
+"te.hint_rect" = "Rect: drag the corners and edges, the opposite side stays in place. Shift keeps the proportions.";
+"te.layer_add" = "Add an empty layer";
+"te.layer_import" = "Import an image as a new layer";
+"te.layer_duplicate" = "Duplicate the layer";
+"te.layer_delete" = "Delete the layer";
+"te.layer_up" = "Move the layer up";
+"te.layer_down" = "Move the layer down";
+"te.layer_smooth" = "Smooth edges";
+"te.layer_pick" = "Pick a layer to move it (M, E, R, T)";
+"te.layer_locked" = "An animated texture has no layers";
+"te.layer_background" = "Background";
+"te.l_x" = "X";
+"te.l_y" = "Y";
+"te.l_rot" = "Rot";
+"te.l_op" = "Op";
+"te.l_sx" = "Sx";
+"te.l_sy" = "Sy";
+"te.layer_default_name" = "Layer %d";
+"te.layer_copy_name" = "%s copy";
+"te.layer_imported" = "Layer imported: %d×%d";
+"te.layers_short" = "layers";

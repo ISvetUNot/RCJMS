@@ -10,6 +10,7 @@ import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.*;
 import java.awt.geom.RoundRectangle2D;
+import java.util.List;
 import java.awt.image.*;
 import java.io.*;
 import java.nio.file.*;
@@ -20,11 +21,12 @@ import static Project.Helpers.EditorKit.*;
 public class TextureEditorView extends JPanel {
     //region Variables
     //region Limits and Layout
-    public static final int MIN_TEXTURE_SIZE = 1, MAX_TEXTURE_SIZE = 512, MAX_FINISH_HEIGHT = 256;
+    public static final int MIN_TEXTURE_SIZE = 1, MAX_TEXTURE_SIZE = 4096, MAX_FINISH_HEIGHT = 2048;
     private static final int ABSOLUTE_MAX_TEXTURE_DIMENSION = 4096;
     private static final int[] PRESETS = {8, 16, 32, 64};
     private static final int MIN_TOOL_SIZE = 1, MAX_TOOL_SIZE = 16, MAX_HISTORY = 40;
-    private static final long HISTORY_ANIMATION_BUDGET = 1L << 30, HEAVY_WEIGHT = 64L << 20;
+    private static final long HISTORY_BUDGET = 1L << 30, HEAVY_WEIGHT = 64L << 20;
+    private static final long HEAVY_PIXELS = 1_000_000, RECOMPOSE_NANOS = 120_000_000L;
     private static final int LEFT_WIDTH = 168, RIGHT_WIDTH = 216;
     //endregion
     //region Colors
@@ -50,6 +52,9 @@ public class TextureEditorView extends JPanel {
     private final int[] shownFrame = new int[4];
     private final long animationStartNanos = System.nanoTime();
     private javax.swing.Timer animationTimer;
+    @SuppressWarnings("unchecked")
+    private final List<SpriteLayer>[] layers = new List[]{List.of(), List.of(), List.of(), List.of()};
+    private final int[] activeLayer = {-1, -1, -1, -1};
     private final BufferedImage[] images = new BufferedImage[4];
     private final boolean[] imageDirty = {true, true, true, true};
     private TextureMode mode = TextureMode.WALLS;
@@ -63,6 +68,17 @@ public class TextureEditorView extends JPanel {
     private boolean strokePushed;
     private Tool strokeTool;
     private int strokeLastX, strokeLastY;
+    private int strokeLayer = -1;
+    //endregion
+    //region Layer State
+    private LayerGizmo.Gesture gesture;
+    private Snapshot gestureSnapshot;
+    private boolean gesturePushed;
+    private String hoveredPart;
+    private long lastNudgeNanos;
+    private final long[] lastComposeNanos = new long[4];
+    private javax.swing.Timer recomposeTimer;
+    private final LayerPanel layerPanel;
     //endregion
     //region History State
     private final Deque<Snapshot> undoHistory = new ArrayDeque<>(), redoHistory = new ArrayDeque<>();
@@ -77,7 +93,7 @@ public class TextureEditorView extends JPanel {
     private final Text sizeValue = new Text(null, 12f, true, TEXT, 2);
     private final Text maxText = new Text(null, 10.5f, false, MUTED, 0);
     private final ModeTab[] tabs = new ModeTab[4];
-    private final ToolButton[] toolButtons = new ToolButton[4];
+    private final ToolButton[] toolButtons = new ToolButton[8];
     private final ToolButton undoButton = new ToolButton(currentStyle, ToolButton.Layout.ICON, Glyph.UNDO, null).tip("undo", "Ctrl+Z");
     private final ToolButton redoButton = new ToolButton(currentStyle, ToolButton.Layout.ICON, Glyph.REDO, null).tip("redo", "Ctrl+Y");
     private final ToolButton[] presetButtons = new ToolButton[4];
@@ -93,6 +109,7 @@ public class TextureEditorView extends JPanel {
 
     //region Constructors
     public TextureEditorView() throws IOException {
+        layerPanel = new LayerPanel(currentStyle, new LayerHost());
         setLayout(new BorderLayout(10, 8));
         setBorder(new EmptyBorder(10, 10, 8, 10));
         setBackground(BG);
@@ -123,6 +140,7 @@ public class TextureEditorView extends JPanel {
     }
     private void writeMode(Path file, int m) throws IOException {
         TextureAnimation animation = animations[m];
+        if (animation == null && !layers[m].isEmpty()) { TextureLayers.write(file, textures[m], layers[m]); animationsOnDisk[m] = null; return; }
         if (animation == null) { writeTexture(file, textures[m]); animationsOnDisk[m] = null; return; }
         if (animation != animationsOnDisk[m] || !Files.isRegularFile(file)) { animation.write(file); animationsOnDisk[m] = animation; }
     }
@@ -130,11 +148,25 @@ public class TextureEditorView extends JPanel {
         Path[] files = {AppPaths.WALL_TEXTURE_FILE, AppPaths.FLOOR_TEXTURE_FILE, AppPaths.CEILING_TEXTURE_FILE, AppPaths.FINISH_TEXTURE_FILE};
         for (int i = 0; i < files.length; i++) {
             int maxHeight = i == TextureMode.FINISH.ordinal() ? MAX_FINISH_HEIGHT : MAX_TEXTURE_SIZE;
+            if (TextureLayers.isLayeredFile(files[i])) {
+                TextureLayers.Layered layered = TextureLayers.read(files[i], MAX_TEXTURE_SIZE, maxHeight);
+                if (!isValidTexture(layered.base())) continue;
+                int[] layeredSize = sizeOf(layered.base(), maxHeight);
+                textures[i] = normalizeTexture(layered.base(), layeredSize[0], layeredSize[1]);
+                layers[i] = List.copyOf(layered.layers());
+                activeLayer[i] = -1;
+                animations[i] = null;
+                animationsOnDisk[i] = null;
+                shownFrame[i] = 0;
+                continue;
+            }
             TextureAnimation file = TextureAnimation.read(files[i], MAX_TEXTURE_SIZE, maxHeight);
             int[][] loaded = file.frame(0).toMatrix();
             if (!isValidTexture(loaded)) continue;
             int[] size = sizeOf(loaded, maxHeight);
             textures[i] = normalizeTexture(loaded, size[0], size[1]);
+            layers[i] = List.of();
+            activeLayer[i] = -1;
             animations[i] = file.animated() ? file : null;
             animationsOnDisk[i] = animations[i];
             shownFrame[i] = 0;
@@ -158,8 +190,14 @@ public class TextureEditorView extends JPanel {
 
             int version = in.readUnsignedByte();
             if (version == TextureAnimation.VERSION) return TextureAnimation.readFirstFrame(file, maxWidth, maxHeight);
+            if (version == TextureLayers.VERSION) return TextureLayers.readFlattened(file, maxWidth, maxHeight);
             if (version != TEXTURE_FORMAT_VERSION) throw new IOException("Unsupported RCTX version " + version + ": " + file);
-
+            return readStillBody(in, file, maxWidth, maxHeight);
+        }
+        catch (EOFException exception) { throw new IOException("RCTX file is truncated or corrupted: " + file, exception); }
+    }
+    static RuntimeTexture readStillBody(DataInputStream in, Path file, int maxWidth, int maxHeight) throws IOException {
+        try {
             int width = in.readUnsignedShort();
             int height = in.readUnsignedShort();
             int pixelFormat = in.readUnsignedByte();
@@ -203,21 +241,28 @@ public class TextureEditorView extends JPanel {
         catch (EOFException exception) { throw new IOException("RCTX file is truncated or corrupted: " + file, exception); }
     }
     private static void writeTexture(Path file, int[][] texture) throws IOException {
+        byte[] bytes = encodeStill(texture, file);
+        try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(file, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING))) { out.write(bytes); }
+    }
+    static byte[] encodeStill(int[][] texture, Path label) throws IOException {
         int width = isValidTexture(texture) ? texture[0].length : 0,  height = isValidTexture(texture) ? texture.length : 0;
-        if (width <= 0 || height <= 0) throw new IOException("Cannot save an empty texture: " + file);
+        if (width <= 0 || height <= 0) throw new IOException("Cannot save an empty texture: " + label);
 
-        int[] flat = new int[width * height];
-        java.util.HashMap<Integer, Integer> paletteMap = new java.util.HashMap<>();
         int[] palette = new int[256];
+        int[] slotColor = new int[1024], slotIndex = new int[1024];
+        Arrays.fill(slotIndex, -1);
         int paletteSize = 0;
         boolean palettePossible = true;
-
-        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+        int[] flat = new int[width * height];
+        for (int y = 0, i = 0; y < height; y++) for (int x = 0; x < width; x++, i++) {
             int color = texture[y][x] == EMPTY_COLOR ? SAVED_EMPTY_COLOR : texture[y][x] & 0xFFFFFF;
-            flat[y * width + x] = color;
-            if (palettePossible && !paletteMap.containsKey(color)) {
-                if (paletteSize == 256) palettePossible = false;
-                else { paletteMap.put(color, paletteSize); palette[paletteSize++] = color; }
+            flat[i] = color;
+            if (!palettePossible) continue;
+            int slot = (color * 0x9E3779B1) >>> 22;
+            while (slotIndex[slot] >= 0 && slotColor[slot] != color) slot = (slot + 1) & 1023;
+            if (slotIndex[slot] < 0) {
+                if (paletteSize == 256) { palettePossible = false; continue; }
+                slotColor[slot] = color; slotIndex[slot] = paletteSize; palette[paletteSize++] = color;
             }
         }
 
@@ -225,7 +270,11 @@ public class TextureEditorView extends JPanel {
         byte[] raw;
         if (pixelFormat == RCTX_PIXEL_PALETTE8) {
             raw = new byte[flat.length];
-            for (int i = 0; i < flat.length; i++) raw[i] = (byte)(int)paletteMap.get(flat[i]);
+            for (int i = 0; i < flat.length; i++) {
+                int color = flat[i], slot = (color * 0x9E3779B1) >>> 22;
+                while (slotColor[slot] != color || slotIndex[slot] < 0) slot = (slot + 1) & 1023;
+                raw[i] = (byte) slotIndex[slot];
+            }
         } else {
             raw = new byte[flat.length * 3];
             for (int i = 0, p = 0; i < flat.length; i++) {
@@ -241,7 +290,8 @@ public class TextureEditorView extends JPanel {
         byte[] payload = useCompression ? compressed : raw;
         int flags = useCompression ? RCTX_FLAG_DEFLATE : 0;
 
-        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(file, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)))) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(payload.length + 1024);
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
             out.writeInt(TEXTURE_FILE_MAGIC);
             out.writeByte(TEXTURE_FORMAT_VERSION);
             out.writeShort(width);
@@ -257,6 +307,7 @@ public class TextureEditorView extends JPanel {
             }
             out.write(payload);
         }
+        return bytes.toByteArray();
     }
     private static byte[] inflate(byte[] compressed, int expectedLength) throws IOException {
         try (java.util.zip.InflaterInputStream inflater = new java.util.zip.InflaterInputStream(new ByteArrayInputStream(compressed));
@@ -282,6 +333,8 @@ public class TextureEditorView extends JPanel {
         pushUndo(snapshotOf(m));
         int original = getOriginalColorForMode(mode);
         animations[m] = null;
+        layers[m] = List.of();
+        activeLayer[m] = -1;
         textures[m] = new int[][]{{original}};
         imageDirty[m] = true;
         dirty = true;
@@ -408,6 +461,8 @@ public class TextureEditorView extends JPanel {
         int m = mode.ordinal();
         pushUndo(snapshotOf(m));
         animations[m] = animation;
+        layers[m] = List.of();
+        activeLayer[m] = -1;
         shownFrame[m] = 0;
         textures[m] = animation.frame(0).toMatrix();
         imageDirty[m] = true;
@@ -448,15 +503,26 @@ public class TextureEditorView extends JPanel {
         BufferedImage img = images[m];
         if (img == null || img.getWidth() != w || img.getHeight() != h) { img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB); images[m] = img; imageDirty[m] = true; }
         if (imageDirty[m]) {
+            long now = System.nanoTime();
+            if ((long) w * h > HEAVY_PIXELS && (strokeTool != null || gesture != null) && now - lastComposeNanos[m] < RECOMPOSE_NANOS) { scheduleRecompose(); return img; }
             int[] data = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
             if (animations[m] != null) {
                 int[] frame = animations[m].frame(shownFrame[m]).pixels();
                 for (int i = 0; i < data.length; i++) data[i] = frame[i] & 0xFFFFFF;
             }
+            else if (!layers[m].isEmpty()) TextureLayers.compose(img, t, layers[m]);
             else for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) data[y * w + x] = t[y][x] == EMPTY_COLOR ? SAVED_EMPTY_COLOR : t[y][x] & 0xFFFFFF;
             imageDirty[m] = false;
+            lastComposeNanos[m] = now;
         }
         return img;
+    }
+    private void scheduleRecompose() {
+        if (recomposeTimer == null) {
+            recomposeTimer = new javax.swing.Timer((int) (RECOMPOSE_NANOS / 1_000_000L), _ -> { canvas.repaint(); preview.repaint(); for (ModeTab tab : tabs) tab.repaint(); });
+            recomposeTimer.setRepeats(false);
+        }
+        if (!recomposeTimer.isRunning()) recomposeTimer.start();
     }
     //endregion
 
@@ -546,7 +612,6 @@ public class TextureEditorView extends JPanel {
             toolButtons[i].onClick(() -> selectTool(tool));
             grid.add(toolButtons[i]);
         }
-        ToolButton.group(toolButtons);
         tools.put(grid, 0);
         sizeSlider.setPreferredSize(new Dimension(100, 22));
         sizeSlider.setOpaque(false);
@@ -566,6 +631,23 @@ public class TextureEditorView extends JPanel {
         tools.put(sizeRow, 8);
         column.put(tools, 0);
 
+        Card layerTools = new Card("te.layer_tools");
+        JPanel layerGrid = new JPanel(new GridLayout(2, 2, 4, 4));
+        layerGrid.setOpaque(false);
+        layerGrid.setPreferredSize(new Dimension(100, 88));
+        Glyph[] layerGlyphs = {Glyph.MOVE_TOOL, Glyph.ROTATE_TOOL, Glyph.SCALE_TOOL, Glyph.RECT_TOOL};
+        String[] layerKeys = {"te.tool_move", "te.tool_rotate", "te.tool_scale", "te.tool_rect"}, layerShortcuts = {"M", "E", "R", "T"};
+        String[] layerTips = {"te.hint_move", "te.hint_rotate", "te.hint_scale", "te.hint_rect"};
+        for (int i = 0; i < 4; i++) {
+            final Tool tool = Tool.values()[Tool.MOVE.ordinal() + i];
+            toolButtons[tool.ordinal()] = new ToolButton(currentStyle, ToolButton.Layout.TILE, layerGlyphs[i], layerKeys[i]).badge(layerShortcuts[i]).tip(layerTips[i], layerShortcuts[i]);
+            toolButtons[tool.ordinal()].onClick(() -> selectTool(tool));
+            layerGrid.add(toolButtons[tool.ordinal()]);
+        }
+        ToolButton.group(toolButtons);
+        layerTools.put(layerGrid, 0);
+        column.put(layerTools, 8);
+
         Card size = new Card("te.size_title");
         JPanel presets = new JPanel(new GridLayout(1, 5, 3, 0));
         presets.setOpaque(false);
@@ -584,7 +666,7 @@ public class TextureEditorView extends JPanel {
 
         widthField.setHorizontalAlignment(JTextField.CENTER);
         heightField.setHorizontalAlignment(JTextField.CENTER);
-        for (StyledTextField styledTextField : new StyledTextField[]{widthField, heightField}) styledTextField.limitInput(3, c -> c >= '0' && c <= '9');
+        for (StyledTextField styledTextField : new StyledTextField[]{widthField, heightField}) styledTextField.limitInput(4, c -> c >= '0' && c <= '9');
         widthField.addActionListener(_ -> applyFields());
         heightField.addActionListener(_ -> applyFields());
         FocusAdapter blur = new FocusAdapter() { @Override public void focusLost(FocusEvent focusEvent) { applyFields(); } };
@@ -621,6 +703,9 @@ public class TextureEditorView extends JPanel {
         column.put(color, 0);
         colorPicker.addColorListener(_ -> canvas.repaint());
 
+        column.put(layerPanel.layersCard(), 8);
+        column.put(layerPanel.inspectorCard(), 8);
+
         Card slots = new Card("te.slots");
         slots.put(slotStrip, 0);
         column.put(slots, 8);
@@ -649,6 +734,9 @@ public class TextureEditorView extends JPanel {
     //region Modes and Tools
     private void selectTool(Tool tool) {
         currentTool = tool;
+        int active = mode.ordinal();
+        if (isLayerTool(tool) && activeLayer[active] < 0 && !layers[active].isEmpty()) activeLayer[active] = layers[active].size() - 1;
+        gesture = null;
         toolButtons[tool.ordinal()].choose();
         updatingControls = true;
         sizeSlider.setEnabled(tool == Tool.BRUSH || tool == Tool.ERASER);
@@ -670,10 +758,12 @@ public class TextureEditorView extends JPanel {
         int[][] t = textures[mode.ordinal()];
         if (animations[mode.ordinal()] != null) hintBar.setHint(fmt("te.hint_animated", animations[mode.ordinal()].frameCount()));
         else if (t.length * t[0].length == 1) hintBar.setHint(L("te.hint_flat"));
-        else hintBar.setHint(L(switch (currentTool) { case BRUSH -> "te.hint_brush"; case ERASER -> "te.hint_eraser"; case FILL -> "te.hint_fill"; case PICK -> "te.hint_pick"; }));
+        else hintBar.setHint(L(switch (currentTool) { case BRUSH -> "te.hint_brush"; case ERASER -> "te.hint_eraser"; case FILL -> "te.hint_fill"; case PICK -> "te.hint_pick"; case MOVE -> "te.hint_move"; case ROTATE -> "te.hint_rotate"; case SCALE -> "te.hint_scale"; case RECT -> "te.hint_rect"; }));
     }
     public enum TextureMode {WALLS, FLOOR, CEILING, FINISH}
-    private enum Tool {BRUSH, ERASER, FILL, PICK}
+    private enum Tool {BRUSH, ERASER, FILL, PICK, MOVE, ROTATE, SCALE, RECT}
+    private static boolean isLayerTool(Tool tool) { return tool.ordinal() >= Tool.MOVE.ordinal(); }
+    private static LayerGizmo.Kind gizmoKind(Tool tool) { return LayerGizmo.Kind.values()[tool.ordinal() - Tool.MOVE.ordinal()]; }
     //endregion
 
     //region Refresh
@@ -694,6 +784,7 @@ public class TextureEditorView extends JPanel {
         updateHover();
         for (ModeTab tab : tabs) tab.repaint();
         weightBar.refresh();
+        layerPanel.refresh();
         preview.repaint();
         canvas.repaint();
     }
@@ -723,6 +814,8 @@ public class TextureEditorView extends JPanel {
         updateHint();
         updateHover();
         for (ModeTab tab : tabs) tab.repaint();
+        layerPanel.refresh();
+        weightBar.refresh();
         preview.repaint();
         canvas.repaint();
     }
@@ -733,10 +826,134 @@ public class TextureEditorView extends JPanel {
     }
     //endregion
 
+    //region Layers
+    private boolean nudgeLayer(int dx, int dy, int step) {
+        int m = mode.ordinal();
+        int a = activeLayer[m];
+        if (!isLayerTool(currentTool) || animations[m] != null || a < 0 || a >= layers[m].size()) return false;
+        long now = System.nanoTime();
+        if (now - lastNudgeNanos > 600_000_000L) pushUndo(snapshotOf(m));
+        lastNudgeNanos = now;
+        replaceLayer(m, a, LayerGizmo.nudge(layers[m].get(a), dx * step, dy * step));
+        markChanged();
+        return true;
+    }
+    private String nextLayerName(int m) {
+        for (int n = layers[m].size() + 1; ; n++) {
+            String name = fmt("te.layer_default_name", n);
+            boolean taken = false;
+            for (SpriteLayer layer : layers[m]) taken |= layer.name().equals(name);
+            if (!taken) return name;
+        }
+    }
+    private void addLayer(SpriteLayer layer) {
+        int m = mode.ordinal();
+        pushUndo(snapshotOf(m));
+        List<SpriteLayer> copy = new ArrayList<>(layers[m]);
+        int above = activeLayer[m] < 0 ? copy.size() : activeLayer[m] + 1;
+        copy.add(above, layer);
+        layers[m] = List.copyOf(copy);
+        activeLayer[m] = above;
+        if (!isLayerTool(currentTool)) selectTool(Tool.MOVE);
+        markChanged();
+    }
+    private double[] centreFor(int layerWidth, int layerHeight) {
+        int[][] t = textures[mode.ordinal()];
+        return new double[]{Math.round(t[0].length / 2.0 - layerWidth / 2.0) + layerWidth / 2.0, Math.round(t.length / 2.0 - layerHeight / 2.0) + layerHeight / 2.0};
+    }
+    private final class LayerHost implements LayerPanel.Host {
+        @Override public List<SpriteLayer> layers() { return layers[mode.ordinal()]; }
+        @Override public int active() { return activeLayer[mode.ordinal()]; }
+        @Override public boolean editable() { return animations[mode.ordinal()] == null; }
+        @Override public void select(int index) { activeLayer[mode.ordinal()] = index; layerPanel.refresh(); canvas.repaint(); }
+        @Override public void toggleVisible(int index) {
+            int m = mode.ordinal();
+            pushUndo(snapshotOf(m));
+            replaceLayer(m, index, layers[m].get(index).withVisible(!layers[m].get(index).visible()));
+            markChanged();
+        }
+        @Override public void addBlank() {
+            int m = mode.ordinal();
+            int w = textures[m][0].length, h = textures[m].length;
+            addLayer(SpriteLayer.blank(nextLayerName(m), w, h, w / 2.0, h / 2.0));
+        }
+        @Override public void importLayer() {
+            File chosen = ImagePicker.choose(TextureEditorView.this, currentStyle);
+            if (chosen == null) return;
+            try {
+                BufferedImage source = ImageLoader.read(chosen);
+                if (source.getWidth() > SpriteLayer.MAX_SIZE || source.getHeight() > SpriteLayer.MAX_SIZE) {
+                    double scale = Math.min((double) SpriteLayer.MAX_SIZE / source.getWidth(), (double) SpriteLayer.MAX_SIZE / source.getHeight());
+                    BufferedImage smaller = new BufferedImage(Math.max(1, (int) (source.getWidth() * scale)), Math.max(1, (int) (source.getHeight() * scale)), BufferedImage.TYPE_INT_ARGB);
+                    Graphics2D g2d = smaller.createGraphics();
+                    g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    g2d.drawImage(source, 0, 0, smaller.getWidth(), smaller.getHeight(), null);
+                    g2d.dispose();
+                    source = smaller;
+                }
+                String name = chosen.getName();
+                int dot = name.lastIndexOf('.');
+                double[] centre = centreFor(source.getWidth(), source.getHeight());
+                addLayer(SpriteLayer.fromImage(dot > 0 ? name.substring(0, dot) : name, source, centre[0], centre[1]));
+                hintBar.flash(Tone.OK, fmt("te.layer_imported", source.getWidth(), source.getHeight()));
+            }
+            catch (IOException | RuntimeException exception) { inform(TextureEditorView.this, currentStyle, "te.import_error", L("te.could_not_import") + ":\n" + exception.getMessage()); }
+            catch (OutOfMemoryError exception) { inform(TextureEditorView.this, currentStyle, "te.import_error", L("gif.no_memory")); }
+        }
+        @Override public void duplicate() {
+            int m = mode.ordinal(), a = activeLayer[m];
+            if (a < 0 || a >= layers[m].size()) return;
+            SpriteLayer layer = layers[m].get(a);
+            addLayer(layer.withPixels(layer.argb().clone()).withName(fmt("te.layer_copy_name", layer.name())).withPosition(layer.x() + 8, layer.y() + 8));
+        }
+        @Override public void delete() {
+            int m = mode.ordinal(), a = activeLayer[m];
+            if (a < 0 || a >= layers[m].size()) return;
+            pushUndo(snapshotOf(m));
+            List<SpriteLayer> copy = new ArrayList<>(layers[m]);
+            copy.remove(a);
+            layers[m] = List.copyOf(copy);
+            activeLayer[m] = Math.min(a, copy.size() - 1);
+            markChanged();
+        }
+        @Override public void move(int delta) {
+            int m = mode.ordinal(), a = activeLayer[m], b = a + delta;
+            if (a < 0 || b < 0 || a >= layers[m].size() || b >= layers[m].size()) return;
+            pushUndo(snapshotOf(m));
+            List<SpriteLayer> copy = new ArrayList<>(layers[m]);
+            Collections.swap(copy, a, b);
+            layers[m] = List.copyOf(copy);
+            activeLayer[m] = b;
+            markChanged();
+        }
+        @Override public void edit(java.util.function.UnaryOperator<SpriteLayer> change) {
+            int m = mode.ordinal(), a = activeLayer[m];
+            if (a < 0 || a >= layers[m].size()) return;
+            SpriteLayer before = layers[m].get(a), after = change.apply(before);
+            if (after.equals(before)) return;
+            pushUndo(snapshotOf(m));
+            replaceLayer(m, a, after);
+            markChanged();
+        }
+    }
+    //endregion
+
     //region Editing
     private void beginStroke() {
-        strokeSnapshot = snapshotOf(mode.ordinal());
+        int m = mode.ordinal();
+        strokeSnapshot = snapshotOf(m);
         strokePushed = false;
+        strokeLayer = activeLayer[m];
+        if (strokeLayer < 0) textures[m] = copyTexture(textures[m]);
+        else {
+            SpriteLayer layer = layers[m].get(strokeLayer);
+            replaceLayer(m, strokeLayer, layer.withPixels(layer.argb().clone()));
+        }
+    }
+    private void replaceLayer(int m, int index, SpriteLayer layer) {
+        List<SpriteLayer> copy = new ArrayList<>(layers[m]);
+        copy.set(index, layer);
+        layers[m] = List.copyOf(copy);
     }
     private void touch() {
         if (!strokePushed && strokeSnapshot != null) { pushUndo(strokeSnapshot); strokePushed = true; }
@@ -759,14 +976,55 @@ public class TextureEditorView extends JPanel {
         int w = texture[0].length, h = texture.length;
         int target = texture[startY][startX];
         if (target == newColor) return false;
-        Deque<int[]> stack = new ArrayDeque<>();
-        stack.push(new int[]{startX, startY});
-        while (!stack.isEmpty()) {
-            int[] p = stack.pop();
-            int x = p[0], y = p[1];
-            if (x < 0 || y < 0 || x >= w || y >= h || texture[y][x] != target) continue;
+        int[] stack = new int[1024];
+        int size = 0;
+        stack[size++] = startY * w + startX;
+        while (size > 0) {
+            int packed = stack[--size];
+            int x = packed % w, y = packed / w;
+            if (texture[y][x] != target) continue;
             texture[y][x] = newColor;
-            stack.push(new int[]{x + 1, y}); stack.push(new int[]{x - 1, y}); stack.push(new int[]{x, y + 1}); stack.push(new int[]{x, y - 1});
+            if (size + 4 > stack.length) stack = Arrays.copyOf(stack, stack.length * 2);
+            if (x + 1 < w) stack[size++] = packed + 1;
+            if (x > 0) stack[size++] = packed - 1;
+            if (y + 1 < h) stack[size++] = packed + w;
+            if (y > 0) stack[size++] = packed - w;
+        }
+        return true;
+    }
+    private boolean stampLayer(int cx, int cy, int size, int argb) {
+        SpriteLayer layer = layers[mode.ordinal()].get(strokeLayer);
+        int[] pixels = layer.argb();
+        int w = layer.width(), h = layer.height();
+        double radius = (size - 1) / 2.0, radiusSq = radius * radius + 0.0001;
+        boolean changed = false;
+        for (int y = Math.max(0, (int) Math.floor(cy - radius)); y <= Math.min(h - 1, (int) Math.ceil(cy + radius)); y++)
+            for (int x = Math.max(0, (int) Math.floor(cx - radius)); x <= Math.min(w - 1, (int) Math.ceil(cx + radius)); x++) {
+                double dx = x - cx, dy = y - cy;
+                if (dx * dx + dy * dy <= radiusSq && pixels[y * w + x] != argb) { pixels[y * w + x] = argb; changed = true; }
+            }
+        return changed;
+    }
+    private boolean floodFillLayer(int startX, int startY, int argb) {
+        SpriteLayer layer = layers[mode.ordinal()].get(strokeLayer);
+        int[] pixels = layer.argb();
+        int w = layer.width(), h = layer.height();
+        if (startX < 0 || startY < 0 || startX >= w || startY >= h) return false;
+        int target = pixels[startY * w + startX];
+        if (target == argb) return false;
+        int[] stack = new int[1024];
+        int size = 0;
+        stack[size++] = startY * w + startX;
+        while (size > 0) {
+            int packed = stack[--size];
+            if (pixels[packed] != target) continue;
+            pixels[packed] = argb;
+            int x = packed % w, y = packed / w;
+            if (size + 4 > stack.length) stack = Arrays.copyOf(stack, stack.length * 2);
+            if (x + 1 < w) stack[size++] = packed + 1;
+            if (x > 0) stack[size++] = packed - 1;
+            if (y + 1 < h) stack[size++] = packed + w;
+            if (y > 0) stack[size++] = packed - w;
         }
         return true;
     }
@@ -780,26 +1038,30 @@ public class TextureEditorView extends JPanel {
             RuntimeTexture frame = animations[m].frame(shownFrame[m]);
             return frame.pixels()[y * frame.width() + x] & 0xFFFFFF;
         }
+        if (!layers[m].isEmpty()) return image(m).getRGB(x, y) & 0xFFFFFF;
         int color = textures[m][y][x];
         return color == EMPTY_COLOR ? SAVED_EMPTY_COLOR : color;
     }
     //endregion
 
     //region History
-    private Snapshot snapshotOf(int m) { return new Snapshot(m, copyTexture(textures[m]), animations[m]); }
+    private Snapshot snapshotOf(int m) { return new Snapshot(m, textures[m], animations[m], layers[m], activeLayer[m]); }
     private void pushUndo(Snapshot snapshot) {
         undoHistory.push(snapshot);
         while (undoHistory.size() > MAX_HISTORY) undoHistory.removeLast();
         redoHistory.clear();
-        trimAnimationHistory();
+        trimHistory();
     }
-    private void trimAnimationHistory() {
+    private void trimHistory() {
         while (!undoHistory.isEmpty()) {
-            Set<TextureAnimation> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
             long total = 0;
-            for (Snapshot entry : undoHistory) if (entry.animation != null && seen.add(entry.animation)) total += entry.animation.weightBytes();
-            for (Snapshot entry : redoHistory) if (entry.animation != null && seen.add(entry.animation)) total += entry.animation.weightBytes();
-            if (total <= HISTORY_ANIMATION_BUDGET) return;
+            for (Deque<Snapshot> history : List.of(undoHistory, redoHistory)) for (Snapshot entry : history) {
+                if (seen.add(entry.data)) total += (long) entry.data.length * entry.data[0].length * 4L;
+                if (entry.animation != null && seen.add(entry.animation)) total += entry.animation.weightBytes();
+                for (SpriteLayer layer : entry.layers) if (seen.add(layer.argb())) total += layer.weightBytes();
+            }
+            if (total <= HISTORY_BUDGET) return;
             undoHistory.removeLast();
         }
     }
@@ -816,8 +1078,10 @@ public class TextureEditorView extends JPanel {
         restore(snapshot);
     }
     private void restore(Snapshot snapshot) {
-        textures[snapshot.mode] = copyTexture(snapshot.data);
+        textures[snapshot.mode] = snapshot.data;
         animations[snapshot.mode] = snapshot.animation;
+        layers[snapshot.mode] = snapshot.layers;
+        activeLayer[snapshot.mode] = Math.min(snapshot.active, snapshot.layers.size() - 1);
         shownFrame[snapshot.mode] = 0;
         imageDirty[snapshot.mode] = true;
         dirty = true;
@@ -825,7 +1089,7 @@ public class TextureEditorView extends JPanel {
         canvas.setGrid(textures[snapshot.mode][0].length, textures[snapshot.mode].length);
         refreshAll();
     }
-    private record Snapshot(int mode, int[][] data, TextureAnimation animation) {
+    private record Snapshot(int mode, int[][] data, TextureAnimation animation, List<SpriteLayer> layers, int active) {
 
     }
     //endregion
@@ -837,7 +1101,7 @@ public class TextureEditorView extends JPanel {
         if (chosen == null) return;
         try {
             BufferedImage picture = image(m);
-            if (animations[m] != null) {   // an animation is exported as its first frame
+            if (animations[m] != null) {
                 RuntimeTexture first = animations[m].frame(0);
                 picture = new BufferedImage(first.width(), first.height(), BufferedImage.TYPE_INT_RGB);
                 picture.setRGB(0, 0, first.width(), first.height(), first.pixels(), 0, first.width());
@@ -864,8 +1128,9 @@ public class TextureEditorView extends JPanel {
         try {
             int[][] saved = readTexture(file, MAX_TEXTURE_SIZE, maxHeightForMode(TextureMode.values()[m]));
             if (!isValidTexture(saved)) return null;
-            BufferedImage thumbnail = new BufferedImage(saved[0].length, saved.length, BufferedImage.TYPE_INT_RGB);
-            for (int y = 0; y < saved.length; y++) for (int x = 0; x < saved[0].length; x++) thumbnail.setRGB(x, y, saved[y][x] & 0xFFFFFF);
+            int step = Math.max(1, (Math.max(saved[0].length, saved.length) + 63) / 64);
+            BufferedImage thumbnail = new BufferedImage(Math.max(1, saved[0].length / step), Math.max(1, saved.length / step), BufferedImage.TYPE_INT_RGB);
+            for (int y = 0; y < thumbnail.getHeight(); y++) for (int x = 0; x < thumbnail.getWidth(); x++) thumbnail.setRGB(x, y, saved[y * step][x * step] & 0xFFFFFF);
             return thumbnail;
         }
         catch (IOException exception) { Log.debug(exception); return null; }
@@ -888,6 +1153,7 @@ public class TextureEditorView extends JPanel {
         try {
             Files.createDirectories(AppPaths.TEXTURE_SLOTS_DIR);
             if (animations[m] != null) animations[m].write(slotFile(m, slot));
+            else if (!layers[m].isEmpty()) TextureLayers.write(slotFile(m, slot), textures[m], layers[m]);
             else writeTexture(slotFile(m, slot), textures[m]);
             refreshSlots();
             hintBar.flash(Tone.OK, fmt("slot.saved", slot + 1));
@@ -897,12 +1163,16 @@ public class TextureEditorView extends JPanel {
     private void loadFromSlot(int m, int slot) {
         try {
             int maxHeight = maxHeightForMode(TextureMode.values()[m]);
-            TextureAnimation file = TextureAnimation.read(slotFile(m, slot), MAX_TEXTURE_SIZE, maxHeight);
-            int[][] saved = file.frame(0).toMatrix();
+            Path slotPath = slotFile(m, slot);
+            TextureLayers.Layered layered = TextureLayers.isLayeredFile(slotPath) ? TextureLayers.read(slotPath, MAX_TEXTURE_SIZE, maxHeight) : null;
+            TextureAnimation file = layered != null ? null : TextureAnimation.read(slotPath, MAX_TEXTURE_SIZE, maxHeight);
+            int[][] saved = layered != null ? layered.base() : file.frame(0).toMatrix();
             if (!isValidTexture(saved)) throw new IOException(L("slot.invalid"));
             int[] size = sizeOf(saved, maxHeight);
             pushUndo(snapshotOf(m));
-            animations[m] = file.animated() ? file : null;
+            layers[m] = layered != null ? List.copyOf(layered.layers()) : List.of();
+            activeLayer[m] = -1;
+            animations[m] = file != null && file.animated() ? file : null;
             shownFrame[m] = 0;
             textures[m] = normalizeTexture(saved, size[0], size[1]);
             imageDirty[m] = true;
@@ -964,6 +1234,10 @@ public class TextureEditorView extends JPanel {
         bindHotkey(inputMap, actionMap, KeyEvent.VK_N, () -> selectTool(Tool.ERASER));
         bindHotkey(inputMap, actionMap, KeyEvent.VK_B, () -> selectTool(Tool.FILL));
         bindHotkey(inputMap, actionMap, KeyEvent.VK_I, () -> selectTool(Tool.PICK));
+        bindHotkey(inputMap, actionMap, KeyEvent.VK_M, () -> selectTool(Tool.MOVE));
+        bindHotkey(inputMap, actionMap, KeyEvent.VK_E, () -> selectTool(Tool.ROTATE));
+        bindHotkey(inputMap, actionMap, KeyEvent.VK_R, () -> selectTool(Tool.SCALE));
+        bindHotkey(inputMap, actionMap, KeyEvent.VK_T, () -> selectTool(Tool.RECT));
         bindHotkey(inputMap, actionMap, KeyEvent.VK_OPEN_BRACKET, () -> sizeSlider.setValue(sizeSlider.getValue() - 1));
         bindHotkey(inputMap, actionMap, KeyEvent.VK_CLOSE_BRACKET, () -> sizeSlider.setValue(sizeSlider.getValue() + 1));
     }
@@ -987,7 +1261,8 @@ public class TextureEditorView extends JPanel {
         private long weight(int m) { return animations[m] != null ? animations[m].weightBytes() : (long) textures[m].length * textures[m][0].length * 4L; }
         private String label(int m) {
             String frames = animations[m] != null ? " · " + animations[m].frameCount() + " " + L("te.frames_short") : "";
-            return L(MODE_KEYS[m]) + " " + GifImportDialog.formatBytes(weight(m)) + frames;
+            String layerCount = layers[m].isEmpty() ? "" : " · " + layers[m].size() + " " + L("te.layers_short");
+            return L(MODE_KEYS[m]) + " " + GifImportDialog.formatBytes(weight(m)) + frames + layerCount;
         }
         void refresh() { revalidate(); repaint(); }
         @Override public Dimension getPreferredSize() {
@@ -1074,6 +1349,30 @@ public class TextureEditorView extends JPanel {
         }
     }
     private final class TextureCanvas extends GridCanvas {
+        private String activePart;
+
+        TextureCanvas() {
+            addMouseMotionListener(new MouseMotionAdapter() { @Override public void mouseMoved(MouseEvent mouseEvent) { updateGizmoHover(mouseEvent); } });
+            // with a layer tool the arrow keys move the selected layer (Shift: ten pixels); otherwise they pan as before
+            InputMap inputs = getInputMap(WHEN_FOCUSED);
+            ActionMap actions = getActionMap();
+            int[][] arrows = {{KeyEvent.VK_UP, 0, -1}, {KeyEvent.VK_DOWN, 0, 1}, {KeyEvent.VK_LEFT, -1, 0}, {KeyEvent.VK_RIGHT, 1, 0}};
+            for (int[] arrow : arrows) {
+                final int dx = arrow[1], dy = arrow[2];
+                KeyStroke plain = KeyStroke.getKeyStroke(arrow[0], 0), big = KeyStroke.getKeyStroke(arrow[0], InputEvent.SHIFT_DOWN_MASK);
+                Object previous = inputs.get(plain);
+                Action pan = previous == null ? null : actions.get(previous);
+                String name = "layerNudge" + arrow[0];
+                inputs.put(plain, name);
+                inputs.put(big, name + "Big");
+                actions.put(name, new AbstractAction() { @Override public void actionPerformed(ActionEvent actionEvent) { if (!nudgeLayer(dx, dy, 1) && pan != null) pan.actionPerformed(actionEvent); } });
+                actions.put(name + "Big", new AbstractAction() { @Override public void actionPerformed(ActionEvent actionEvent) { nudgeLayer(dx, dy, 10); } });
+            }
+        }
+        private double texX(MouseEvent mouseEvent) { return (mouseEvent.getX() - originX) / cell; }
+        private double texY(MouseEvent mouseEvent) { return (mouseEvent.getY() - originY) / cell; }
+        private SpriteLayer activeSprite(int m) { int a = activeLayer[m]; return a >= 0 && a < layers[m].size() ? layers[m].get(a) : null; }
+
         @Override protected void paintContent(Graphics2D g2d, int x0, int y0, int x1, int y1) {
             BufferedImage img = image(mode.ordinal());
             g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
@@ -1087,8 +1386,11 @@ public class TextureEditorView extends JPanel {
             g2d.drawRect(px(0) - 1, py(0) - 1, px(cols) - px(0) + 1, py(rows) - py(0) + 1);
         }
         @Override protected void paintOverlay(Graphics2D g2d, int x0, int y0, int x1, int y1) {
+            int m = mode.ordinal();
+            if (isLayerTool(currentTool) && animations[m] == null) { paintGizmo(g2d, m); return; }
             if (hoverX < 0) return;
-            int size = currentTool == Tool.BRUSH ? brushSize : currentTool == Tool.ERASER ? eraserSize : 1;
+            boolean onLayer = activeLayer[m] >= 0;   // a layer has its own pixel grid (it may be rotated or scaled), so only the cell under the pointer is outlined
+            int size = onLayer ? 1 : currentTool == Tool.BRUSH ? brushSize : currentTool == Tool.ERASER ? eraserSize : 1;
             Color fill = currentTool == Tool.ERASER ? new Color(255, 255, 255, 150) : alpha(new Color(colorPicker.getColor()), 190);
             double radius = (size - 1) / 2.0, radiusSq = radius * radius + 0.0001;
             for (int y = Math.max(0, (int) Math.floor(hoverY - radius)); y <= Math.min(rows - 1, (int) Math.ceil(hoverY + radius)); y++)
@@ -1096,45 +1398,148 @@ public class TextureEditorView extends JPanel {
                     double dx = x - hoverX, dy = y - hoverY;
                     if (dx * dx + dy * dy > radiusSq) continue;
                     int rx = px(x), ry = py(y), rw = Math.max(1, px(x + 1) - rx), rh = Math.max(1, py(y + 1) - ry);
-                    if (currentTool == Tool.BRUSH || currentTool == Tool.ERASER) { g2d.setColor(fill); g2d.fillRect(rx, ry, rw, rh); }
+                    if (!onLayer && (currentTool == Tool.BRUSH || currentTool == Tool.ERASER)) { g2d.setColor(fill); g2d.fillRect(rx, ry, rw, rh); }
                     g2d.setColor(new Color(255, 255, 255, 230));
                     g2d.drawRect(rx, ry, rw - 1, rh - 1);
                     g2d.setColor(new Color(0, 0, 0, 160));
                     if (rw > 4) g2d.drawRect(rx + 1, ry + 1, rw - 3, rh - 3);
                 }
         }
+        private void paintGizmo(Graphics2D g2d, int m) {
+            int active = activeLayer[m];
+            for (int i = 0; i < layers[m].size(); i++) {
+                if (i == active || !layers[m].get(i).visible()) continue;
+                java.awt.geom.Point2D[] corners = layers[m].get(i).corners();
+                java.awt.geom.Path2D.Double outline = new java.awt.geom.Path2D.Double();
+                for (int c = 0; c < 4; c++) { double x = originX + corners[c].getX() * cell, y = originY + corners[c].getY() * cell; if (c == 0) outline.moveTo(x, y); else outline.lineTo(x, y); }
+                outline.closePath();
+                g2d.setStroke(new BasicStroke(1f));
+                g2d.setColor(new Color(255, 255, 255, 70));
+                g2d.draw(outline);
+            }
+            SpriteLayer layer = activeSprite(m);
+            if (layer == null) return;
+            LayerGizmo.paint(g2d, gizmoKind(currentTool), layer, originX, originY, cell, hoveredPart, gesture != null ? activePart : null);
+            if (gesture != null && gesture.kind() == LayerGizmo.Kind.ROTATE) {
+                g2d.setFont(font(12f, true));
+                String text = String.format(Locale.ROOT, "%.1f°", layer.rotation());
+                int tx = (int) (originX + layer.x() * cell) + 14, ty = (int) (originY + layer.y() * cell) - 14;
+                g2d.setColor(new Color(0, 0, 0, 170));
+                g2d.drawString(text, tx + 1, ty + 1);
+                g2d.setColor(Color.WHITE);
+                g2d.drawString(text, tx, ty);
+            }
+        }
+        private void updateGizmoHover(MouseEvent mouseEvent) {
+            int m = mode.ordinal();
+            String part = null;
+            SpriteLayer layer = activeSprite(m);
+            if (isLayerTool(currentTool) && animations[m] == null && layer != null) part = LayerGizmo.hit(gizmoKind(currentTool), layer, texX(mouseEvent), texY(mouseEvent), cell);
+            if (!Objects.equals(part, hoveredPart)) {
+                hoveredPart = part;
+                setCursor(Cursor.getPredefinedCursor(part == null ? Cursor.CROSSHAIR_CURSOR : "body".equals(part) || "c".equals(part) ? Cursor.MOVE_CURSOR : Cursor.HAND_CURSOR));
+                repaint();
+            }
+        }
+
+        private void gizmoPressed(MouseEvent mouseEvent) {
+            int m = mode.ordinal();
+            if (animations[m] != null) { hintBar.flash(Tone.WARN, L("te.animated_readonly")); return; }
+            double tx = texX(mouseEvent), ty = texY(mouseEvent);
+            SpriteLayer layer = activeSprite(m);
+            String part = layer == null ? null : LayerGizmo.hit(gizmoKind(currentTool), layer, tx, ty, cell);
+            if (part == null) {
+                int picked = -1;
+                for (int i = layers[m].size() - 1; i >= 0; i--) if (layers[m].get(i).visible() && layers[m].get(i).contains(tx, ty)) { picked = i; break; }
+                if (picked != activeLayer[m]) { activeLayer[m] = picked; layerPanel.refresh(); repaint(); }
+                return;
+            }
+            gesture = LayerGizmo.begin(gizmoKind(currentTool), part, layer, tx, ty);
+            activePart = part;
+            gestureSnapshot = snapshotOf(m);
+            gesturePushed = false;
+            repaint();
+        }
+        private void gizmoDragged(MouseEvent mouseEvent) {
+            int m = mode.ordinal();
+            SpriteLayer now = activeSprite(m);
+            if (now == null) return;
+            SpriteLayer next = LayerGizmo.drag(gesture, texX(mouseEvent), texY(mouseEvent), cell, mouseEvent.isShiftDown());
+            if (next.x() == now.x() && next.y() == now.y() && next.rotation() == now.rotation() && next.scaleX() == now.scaleX() && next.scaleY() == now.scaleY()) return;
+            if (!gesturePushed) { pushUndo(gestureSnapshot); gesturePushed = true; }
+            replaceLayer(m, activeLayer[m], next);
+            markChanged();
+        }
+        private Point layerPoint(int m, MouseEvent mouseEvent) {
+            SpriteLayer layer = activeSprite(m);
+            java.awt.geom.Point2D p = layer == null ? null : layer.toLayer(texX(mouseEvent), texY(mouseEvent));
+            return p == null ? null : new Point((int) Math.floor(p.getX()), (int) Math.floor(p.getY()));
+        }
 
         @Override protected void pointerPressed(int x, int y, MouseEvent mouseEvent) {
-            if (!inGrid(x, y)) return;
             boolean right = SwingUtilities.isRightMouseButton(mouseEvent);
+            if (isLayerTool(currentTool)) { if (!right) gizmoPressed(mouseEvent); return; }
+            if (!inGrid(x, y)) return;
+            int m = mode.ordinal();
             if (mouseEvent.isAltDown() && !right) { pickColor(x, y); return; }
             Tool tool = right ? Tool.ERASER : currentTool;
-            if (animations[mode.ordinal()] != null && tool != Tool.PICK) { hintBar.flash(Tone.WARN, L("te.animated_readonly")); return; }
+            if (animations[m] != null && tool != Tool.PICK) { hintBar.flash(Tone.WARN, L("te.animated_readonly")); return; }
+            boolean onLayer = activeLayer[m] >= 0 && tool != Tool.PICK;
+            Point at = onLayer ? layerPoint(m, mouseEvent) : null;
+            if (onLayer && at == null) return;
             switch (tool) {
                 case BRUSH, ERASER -> {
                     beginStroke();
                     strokeTool = tool;
-                    strokeLastX = x; strokeLastY = y;
                     if (tool == Tool.BRUSH) colorPicker.remember();
-                    if (stamp(x, y, tool == Tool.BRUSH ? brushSize : eraserSize, tool == Tool.BRUSH ? colorPicker.getColor() : EMPTY_COLOR)) touch();
+                    int size = tool == Tool.BRUSH ? brushSize : eraserSize;
+                    if (onLayer) {
+                        strokeLastX = at.x; strokeLastY = at.y;
+                        if (stampLayer(at.x, at.y, size, tool == Tool.BRUSH ? 0xFF000000 | (colorPicker.getColor() & 0xFFFFFF) : 0)) touch();
+                    }
+                    else {
+                        strokeLastX = x; strokeLastY = y;
+                        if (stamp(x, y, size, tool == Tool.BRUSH ? colorPicker.getColor() : EMPTY_COLOR)) touch();
+                    }
                 }
                 case FILL -> {
                     beginStroke();
                     colorPicker.remember();
-                    if (floodFill(x, y, colorPicker.getColor())) touch();
+                    if (onLayer ? floodFillLayer(at.x, at.y, 0xFF000000 | (colorPicker.getColor() & 0xFFFFFF)) : floodFill(x, y, colorPicker.getColor())) touch();
                 }
                 case PICK -> { pickColor(x, y); selectTool(Tool.BRUSH); }
+                default -> { }
             }
         }
         @Override protected void pointerDragged(int x, int y, MouseEvent mouseEvent) {
-            if (strokeTool == null || !inGrid(x, y)) return;
-            int size = strokeTool == Tool.BRUSH ? brushSize : eraserSize, color = strokeTool == Tool.BRUSH ? colorPicker.getColor() : EMPTY_COLOR;
+            if (gesture != null) { gizmoDragged(mouseEvent); return; }
+            if (strokeTool == null) return;
+            int m = mode.ordinal();
+            int size = strokeTool == Tool.BRUSH ? brushSize : eraserSize;
             boolean[] any = {false};
-            line(strokeLastX, strokeLastY, x, y, (px, py) -> any[0] |= stamp(px, py, size, color));
-            strokeLastX = x; strokeLastY = y;
+            if (strokeLayer >= 0) {
+                Point at = layerPoint(m, mouseEvent);
+                if (at == null) return;
+                int argb = strokeTool == Tool.BRUSH ? 0xFF000000 | (colorPicker.getColor() & 0xFFFFFF) : 0;
+                line(strokeLastX, strokeLastY, at.x, at.y, (px, py) -> any[0] |= stampLayer(px, py, size, argb));
+                strokeLastX = at.x; strokeLastY = at.y;
+            }
+            else {
+                if (!inGrid(x, y)) return;
+                int color = strokeTool == Tool.BRUSH ? colorPicker.getColor() : EMPTY_COLOR;
+                line(strokeLastX, strokeLastY, x, y, (px, py) -> any[0] |= stamp(px, py, size, color));
+                strokeLastX = x; strokeLastY = y;
+            }
             if (any[0]) touch();
         }
-        @Override protected void pointerReleased(int x, int y, MouseEvent mouseEvent) { strokeTool = null; }
+        @Override protected void pointerReleased(int x, int y, MouseEvent mouseEvent) {
+            boolean wasBusy = strokeTool != null || gesture != null;
+            strokeTool = null;
+            gesture = null;
+            gestureSnapshot = null;
+            activePart = null;
+            if (wasBusy) { imageDirty[mode.ordinal()] = true; repaint(); preview.repaint(); for (ModeTab tab : tabs) tab.repaint(); }
+        }
     }
     //endregion
 }

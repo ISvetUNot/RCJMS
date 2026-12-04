@@ -1,5 +1,6 @@
 package Project.MainMenu;
 import Project.Game.*;
+import Project.Gpu.*;
 import Project.Helpers.*;
 import Project.Net.NetSettings;
 import Project.StyleUI.*;
@@ -26,47 +27,41 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
     private static final String[] QUALITY_KEYS = {"mm.quality_low", "mm.quality_medium", "mm.quality_high", "mm.quality_auto"};
     private static final String QUALITY_AUTO_HINT_KEY = "mm.quality_auto_hint";
     private static final String NO_ENGINE_LABEL = "—";
+    private static final GpuBackend[] GPUS = GpuBackend.values();
     private final String[] engineNames = RenderEngines.names().length == 0 ? new String[]{NO_ENGINE_LABEL} : RenderEngines.names();
     private final String[] engineHintKeys = RenderEngines.hintKeys();
     private final String[] qualityHintKeys = RenderEngines.qualityHintKeys();
     private static final int RESOLUTION_STEPS = 4, STEP_WIDTH = 480, STEP_HEIGHT = 270;
     private final int[][] resolutions = buildResolutions();
-    private final String[] resolutionNames = buildResolutionNames();
     //endregion
     //region Background Previews
     private static final int PREVIEW_AREA_X = 500, PREVIEW_AREA_Y = 162, PREVIEW_AREA_W = 310, PREVIEW_AREA_H = 274;
     private static final int PREVIEW_MIN_GAP = 8, PREVIEW_MAX_GAP_Y = 20, PREVIEW_CAPTION_H = 22, PREVIEW_MAX_W = 160;
     private final BackgroundPreview[] backgroundPreviews;
     private final StyledLabel[] backgroundCaptions;
-    //endregion
-    //region Page Tabs
-    private final ButtonGroup pageGroup = new ButtonGroup();
     private final StyledToggleButton interfaceTab, displayTab, gameplayTab;
     private Page page = Page.DISPLAY;
     private final List<Component> interfaceControls = new ArrayList<>();
     private final List<Component> displayControls = new ArrayList<>();
     private final List<Component> gameplayControls = new ArrayList<>();
-    //endregion
-    //region Theme Buttons
-    private final ButtonGroup themeGroup = new ButtonGroup();
     private final StyledToggleButton[] themeButtons = new StyledToggleButton[THEMES.length];
     //endregion
     //region Option Controls
-    private final StyledComboBox languageBox, renderScaleBox, resolutionBox, engineBox, qualityBox;
-    private final StyledToggle fullscreenToggle, vsyncToggle, openClToggle;
+    private final StyledComboBox languageBox, renderScaleBox, resolutionBox, engineBox, qualityBox, gpuBox;
+    private final StyledToggle fullscreenToggle, vsyncToggle;
     private final StyledToggle doomMovementToggle, noCeilingToggle, textModeToggle, simplePlayerSpriteToggle;
     private final VolumeSlider musicVolume, effectsVolume, fovSlider;
     //endregion
     //region Labels
     private final StyledLabel heading, sectionInterface, languageCaption, themeCaption, sectionBackground;
-    private final StyledLabel sectionDisplay, vsyncHint, openClHint, resolutionCaption, resolutionHint, scaleCaption, scaleHint, sectionRender;
+    private final StyledLabel sectionDisplay, vsyncHint, gpuCaption, gpuHint, resolutionCaption, resolutionHint, scaleCaption, scaleHint, sectionRender;
     private final StyledLabel engineCaption, engineHint, qualityCaption, qualityHint;
     private final StyledLabel sectionGameplay, doomMovementHint, noCeilingHint, textModeHint, simplePlayerSpriteHint;
     private final StyledLabel sectionAudio, sectionView, musicVolumeCaption, effectsVolumeCaption, fovCaption;
     //endregion
     //region Status And Timers
-    private final StatusDot openClDot = new StatusDot();
-    private final javax.swing.Timer probeWatcher = new javax.swing.Timer(400, _ -> updateOpenClState());
+    private final StatusDot gpuDot = new StatusDot();
+    private final javax.swing.Timer probeWatcher = new javax.swing.Timer(400, _ -> updateGpuState());
     private final javax.swing.Timer previewAnimator = new javax.swing.Timer(40, _ -> repaintBackgroundPreviews());
     private boolean syncing;
     private final StyledButton backButton;
@@ -105,7 +100,8 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
         languageCaption = label("mm.settings_language", MainMenuCanvas.TEXT);
         themeCaption = label("mm.settings_themes", MainMenuCanvas.TEXT);
         vsyncHint = label("mm.vsync_hint", MainMenuCanvas.MUTED);
-        openClHint = label("mm.opencl_hint", MainMenuCanvas.MUTED);
+        gpuCaption = label("mm.gpu_caption", MainMenuCanvas.TEXT);
+        gpuHint = label("mm.gpu_hint", MainMenuCanvas.MUTED);
         resolutionCaption = label("mm.settings_resolution", MainMenuCanvas.TEXT);
         resolutionHint = label("mm.resolution_hint", MainMenuCanvas.MUTED);
         scaleCaption = label("mm.settings_render_scale", MainMenuCanvas.TEXT);
@@ -117,12 +113,13 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
 
         languageBox = new StyledComboBox(style, LANGUAGE_NAMES);
         renderScaleBox = new StyledComboBox(style, RENDER_SCALE_NAMES);
+        String[] resolutionNames = buildResolutionNames();
         resolutionBox = new StyledComboBox(style, resolutionNames);
         engineBox = new StyledComboBox(style, engineNames);
         qualityBox = new StyledComboBox(style, QUALITY_KEYS);
+        gpuBox = new StyledComboBox(style, gpuNames());
         fullscreenToggle = new StyledToggle(style, "mm.settings_fullscreen");
         vsyncToggle = new StyledToggle(style, "mm.vsync");
-        openClToggle = new StyledToggle(style, "mm.opencl");
         doomMovementToggle = new StyledToggle(style, "mm.doom_movement");
         noCeilingToggle = new StyledToggle(style, "mm.no_ceiling");
         textModeToggle = new StyledToggle(style, "mm.text_mode");
@@ -131,6 +128,9 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
         for (int i = 0; i < THEMES.length; i++) {
             themeButtons[i] = new StyledToggleButton(style, THEME_KEYS[i]);
             themeButtons[i].setFocusable(false);
+            //endregion
+            //region Theme Buttons
+            ButtonGroup themeGroup = new ButtonGroup();
             themeGroup.add(themeButtons[i]);
         }
         List<MenuTheme> themes = MenuThemeRegistry.all();
@@ -145,6 +145,9 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
         interfaceTab.setFocusable(false);
         displayTab.setFocusable(false);
         gameplayTab.setFocusable(false);
+        //endregion
+        //region Page Tabs
+        ButtonGroup pageGroup = new ButtonGroup();
         pageGroup.add(interfaceTab);
         pageGroup.add(displayTab);
         pageGroup.add(gameplayTab);
@@ -178,9 +181,10 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
         displayControls.add(fullscreenToggle);
         displayControls.add(vsyncToggle);
         displayControls.add(vsyncHint);
-        displayControls.add(openClToggle);
-        displayControls.add(openClHint);
-        displayControls.add(openClDot);
+        displayControls.add(gpuCaption);
+        displayControls.add(gpuBox);
+        displayControls.add(gpuHint);
+        displayControls.add(gpuDot);
         displayControls.add(resolutionCaption);
         displayControls.add(resolutionBox);
         displayControls.add(resolutionHint);
@@ -248,12 +252,13 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
         canvas.place(fullscreenToggle, 500, 162, 310, 34);
         canvas.place(vsyncToggle, 500, 204, 310, 34);
         canvas.text(vsyncHint, 12, 500, 242, 310, 18);
-        canvas.place(openClToggle, 500, 264, 310, 34);
-        canvas.place(openClDot, 818, 275, 12, 12);
-        canvas.text(openClHint, 12, 500, 302, 310, 18);
-        canvas.text(resolutionCaption, 13, 500, 324, 310, 18);
-        canvas.combo(resolutionBox, 500, 344, 310, 36);
-        canvas.text(resolutionHint, 12, 500, 382, 310, 18);
+        canvas.text(gpuCaption, 13, 500, 264, 310, 18);
+        canvas.combo(gpuBox, 500, 284, 310, 36);
+        canvas.place(gpuDot, 818, 296, 12, 12);
+        canvas.text(gpuHint, 12, 500, 322, 310, 18);
+        canvas.text(resolutionCaption, 13, 500, 350, 310, 18);
+        canvas.combo(resolutionBox, 500, 370, 310, 36);
+        canvas.text(resolutionHint, 12, 500, 408, 310, 18);
 
         canvas.text(sectionGameplay, 13, 150, 134, 310, 20);
         canvas.place(doomMovementToggle, 150, 162, 310, 34);
@@ -343,10 +348,13 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
             menu.setVSyncEnabled(vsyncToggle.isSelected());
             menu.saveSettings();
         });
-        openClToggle.addActionListener(_ -> {
-            menu.setOpenClAcceleration(openClToggle.isSelected());
-            menu.saveSettings();
-            updateOpenClState();
+        gpuBox.addActionListener(_ -> {
+            int index = gpuBox.getSelectedIndex();
+            if (!syncing && index >= 0 && index < GPUS.length) {
+                menu.setGpuBackend(GPUS[index]);
+                menu.saveSettings();
+                updateGpuState();
+            }
         });
         resolutionBox.addActionListener(_ -> {
             int index = resolutionBox.getSelectedIndex();
@@ -364,7 +372,7 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
             if (!syncing && index >= 0 && index < engineNames.length && !RenderEngines.all().isEmpty()) {
                 menu.setRenderEngine(index);
                 updateEngineHints(index);
-                updateOpenClState();
+                updateGpuState();
                 menu.saveSettings();
             }
         });
@@ -410,7 +418,8 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
             engineBox.setEnabled(!RenderEngines.all().isEmpty());
             qualityBox.setSelectedIndex(menu.getRenderEngineQuality());
             updateEngineHints(engine);
-            updateOpenClState();
+            gpuBox.setSelectedIndex(gpuIndexFor(menu.getGpuBackend()));
+            updateGpuState();
             doomMovementToggle.setSelected(GameView.isDoomMovement());
             noCeilingToggle.setSelected(GameView.isNoCeiling());
             textModeToggle.setSelected(GameView.isTextMode());
@@ -468,27 +477,35 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
     }
     //endregion
 
-    //region OpenCL Status
-    private void updateOpenClState() {
+    //region Accelerator Status
+    private static String[] gpuNames() {
+        String[] names = new String[GPUS.length];
+        for (int i = 0; i < GPUS.length; i++) names[i] = GPUS[i].label();
+        return names;
+    }
+    private static int gpuIndexFor(GpuBackend backend) {
+        for (int i = 0; i < GPUS.length; i++) if (GPUS[i] == backend) return i;
+        return GPUS.length - 1;
+    }
+    private void updateGpuState() {
         int index = engineBox.getSelectedIndex();
         List<RenderEngine> engines = RenderEngines.all();
         RenderEngine engine = index >= 0 && index < engines.size() ? engines.get(index) : null;
-        boolean supported = engine != null && engine.hasOpenCL();
-        if (!supported && menu.isOpenClAcceleration()) menu.setOpenClAcceleration(false);
-        boolean on = menu.isOpenClAcceleration();
+        GpuBackend backend = menu.getGpuBackend();
+        boolean gpu = backend.isGpu();
+        boolean supported = !gpu || (engine != null && engine.supportsGpu(backend));
+        gpuBox.setEnabled(engine != null);
 
-        Project.OpenCl.GpuRuntime.Health health = !on || engine == null ? Project.OpenCl.GpuRuntime.Health.OFF
-                : Project.OpenCl.GpuRuntime.healthFor(engine.openClKey());
-        openClToggle.setEnabled(supported);
-        openClToggle.setSelected(on);
+        Project.OpenCl.GpuRuntime.Health health = !gpu || !supported ? Project.OpenCl.GpuRuntime.Health.OFF
+                : Accelerator.healthFor(backend, engine.openClKey());
         if (!supported) {
-            openClHint.setToolTipText(null);
-            openClHint.setLocalizationKey("mm.opencl_unsupported");
+            gpuHint.setToolTipText(null);
+            gpuHint.setLocalizationKey("mm.gpu_unsupported");
         }
-        else if (health == Project.OpenCl.GpuRuntime.Health.UNAVAILABLE) showOpenClProblem(Project.OpenCl.GpuRuntime.reasonFor(engine.openClKey()));
+        else if (health == Project.OpenCl.GpuRuntime.Health.UNAVAILABLE) showGpuProblem(Accelerator.reasonFor(backend, engine.openClKey()));
         else {
-            openClHint.setToolTipText(null);
-            openClHint.setLocalizationKey("mm.opencl_hint");
+            gpuHint.setToolTipText(null);
+            gpuHint.setLocalizationKey("mm.gpu_hint");
         }
 
         Color dot = switch (health) {
@@ -497,24 +514,24 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
             case UNAVAILABLE -> new Color(0xE74C3C);
             case OFF -> Color.GRAY;
         };
-        openClDot.setColor(dot);
+        gpuDot.setColor(dot);
 
         if (health == Project.OpenCl.GpuRuntime.Health.PROBING) {
             if (!probeWatcher.isRunning()) probeWatcher.start();
         } else probeWatcher.stop();
     }
-    private void showOpenClProblem(String reason) {
+    private void showGpuProblem(String reason) {
         String full = reason == null ? "" : reason.strip();
         if (full.isEmpty()) {
-            openClHint.setToolTipText(null);
-            openClHint.setLocalizationKey("mm.opencl_unavailable");
+            gpuHint.setToolTipText(null);
+            gpuHint.setLocalizationKey("mm.gpu_unavailable");
             return;
         }
-        String brief = full.lines().findFirst().orElse("").strip().replaceFirst("^OpenCL unavailable: ", "");
+        String brief = full.lines().findFirst().orElse("").strip().replaceFirst("^.*? unavailable: ", "");
         if (brief.length() > 60) brief = brief.substring(0, 57) + "...";
         String summary = brief;
-        openClHint.setLocalizationFormat("mm.opencl_reason", () -> new Object[]{summary});
-        openClHint.setToolTipText(full);
+        gpuHint.setLocalizationFormat("mm.gpu_reason", () -> new Object[]{summary});
+        gpuHint.setToolTipText(full);
     }
     //endregion
 

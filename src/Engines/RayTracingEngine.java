@@ -5,6 +5,7 @@ import Project.Helpers.*;
 import java.awt.*;
 import java.util.function.IntConsumer;
 import Project.OpenCl.*;
+import Project.Gpu.*;
 import java.util.Arrays;
 
 public final class RayTracingEngine implements RenderEngine {
@@ -71,6 +72,7 @@ public final class RayTracingEngine implements RenderEngine {
     @Override public String qualityHintKey() { return "mm.quality_rt"; }
     @Override public boolean hasHyperbolicGeometry() { return true; }
     @Override public boolean hasOpenCL() { return true; }
+    @Override public boolean supportsGpu(GpuBackend backend) { return backend.isGpu(); }
     //endregion
 
     //region Render Pipeline
@@ -85,7 +87,8 @@ public final class RayTracingEngine implements RenderEngine {
     @Override public void render(RenderFrame frame) {
         fr = frame;
         syncConfig(frame);
-        if (hasOpenCL() && cfgGeometry != MazeGenerator.GeometryMode.WRONG && Gpu.tryRender(frame)) {
+        GpuBackend backend = Accelerator.selected();
+        if (supportsGpu(backend) && cfgGeometry != MazeGenerator.GeometryMode.WRONG && Gpu.tryRender(frame, backend)) {
             copyRenderBuffer(frame);
             return;
         }
@@ -672,38 +675,62 @@ public final class RayTracingEngine implements RenderEngine {
     //region GPU Backend
     private static final class Gpu {
         static final long SDF_BUDGET_BYTES = 1024L << 20;
-        private static GpuProgram program;
-        private static Object[] sdfKey;
-        private static boolean lutUploaded;
-        private static boolean disabled;
-        private static GpuProgram.Buffer bMaps, bGrid, bMeta, bPortals, bWall, bFinish, bFloor, bCeil;
-        private static GpuProgram.Buffer bSdfW, bSdfF, bSm, bLut, bDp, bIp, bOut;
-        private static int[] wallSrc, finishSrc, floorSrc, ceilSrc;
+        private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
+        private static final ComputeDevice.Kind INT = ComputeDevice.Kind.INT, FLOAT = ComputeDevice.Kind.FLOAT;
 
-        private Gpu() {}
-        private static boolean tryRender(RenderFrame renderFrame) { synchronized (GpuRuntime.LOCK) { return tryRenderLocked(renderFrame); } }
+        private final GpuBackend backend;
+        private ComputeDevice device;
+        private Object[] sdfKey;
+        private boolean lutUploaded;
+        private ComputeDevice.Buffer bMaps, bGrid, bMeta, bPortals, bWall, bFinish, bFloor, bCeil;
+        private ComputeDevice.Buffer bSdfW, bSdfF, bSm, bLut, bOut;
+        private int[] wallSrc, finishSrc, floorSrc, ceilSrc;
 
-        private static boolean tryRenderLocked(RenderFrame renderFrame) {
-            if (disabled) return false;
-            if (GpuRuntime.session() == null) return false;
+        private Gpu(GpuBackend backend) { this.backend = backend; }
+
+        static boolean tryRender(RenderFrame renderFrame, GpuBackend backend) {
+            synchronized (GpuRuntime.LOCK) { return instances.computeIfAbsent(backend, Gpu::new).tryRenderLocked(renderFrame); }
+        }
+
+        private boolean tryRenderLocked(RenderFrame renderFrame) {
+            if (Accelerator.failed(backend, ID)) return false;
+            if (backend == GpuBackend.OPENCL && GpuRuntime.session() == null) return false;
             try {
+                if (device == null) device = Accelerator.open(backend, Project.OpenCl.KernelSource.load(RayTracingEngine.class, SkyCeiling.GPU_SOURCE), "rt_render", HlslSource.load(RayTracingEngine.class));
                 render(renderFrame);
                 return true;
-            } catch (RuntimeException | Error exception) {
-                disabled = true;
+            }
+            catch (RuntimeException | Error exception) {
                 exception.printStackTrace(System.err);
-                Project.OpenCl.GpuRuntime.reportFailure(ID, String.valueOf(exception));
+                closeDevice();
+                Accelerator.reportFailure(backend, ID, String.valueOf(exception));
                 return false;
             }
         }
 
-        private static void render(RenderFrame renderFrame) {
+        private void closeDevice() {
+            if (device != null) {
+                try { device.close(); }
+                catch (RuntimeException ignored) { }
+            }
+            device = null;
+            bMaps = bGrid = bMeta = bPortals = bWall = bFinish = bFloor = bCeil = null;
+            bSdfW = bSdfF = bSm = bLut = bOut = null;
+            sdfKey = null;
+            lutUploaded = false;
+            wallSrc = finishSrc = floorSrc = ceilSrc = null;
+        }
+
+        private void render(RenderFrame renderFrame) {
             final int width = renderFrame.renderWidth, height = renderFrame.renderHeight;
             if (width <= 0 || height <= 0) return;
             if (renderFrame.renderPixels == null || renderFrame.renderPixels.length < width * height) throw new IllegalStateException("render buffer too small");
+            validateTextureBacking("wall", renderFrame.wallTexture);
+            validateTextureBacking("finish", renderFrame.finishTexture);
+            validateTextureBacking("floor", renderFrame.floorTexture);
+            validateTextureBacking("ceiling", renderFrame.ceilingTexture);
 
             prepareSdfFields(renderFrame);
-            if (program == null) program = new GpuProgram(Project.OpenCl.KernelSource.load(RayTracingEngine.class, SkyCeiling.GPU_SOURCE), "rt_render");
 
             Scene scene = Scene.of(renderFrame);
             int layers = 1 + scene.floors;
@@ -714,55 +741,62 @@ public final class RayTracingEngine implements RenderEngine {
             int[] ip = ipValues(renderFrame, scene, width, height);
             double[] dp = dpValues(renderFrame, width, height);
 
-            bMaps = ensure(bMaps, 4L * scene.maps.length);
-            bGrid = ensure(bGrid, 4L * scene.grid.length);
-            bMeta = ensure(bMeta, 4L * scene.meta.length);
-            bPortals = ensure(bPortals, 4L * scene.portals.length);
-            bDp = ensure(bDp, 4L * dp.length);
-            bIp = ensure(bIp, 4L * ip.length);
-            bOut = ensure(bOut, 4L * width * height);
-            bWall = ensure(bWall, 4L * renderFrame.wallTexture.pixels().length);
-            bFinish = ensure(bFinish, 4L * renderFrame.finishTexture.pixels().length);
-            bFloor = ensure(bFloor, 4L * renderFrame.floorTexture.pixels().length);
-            bCeil = ensure(bCeil, 4L * renderFrame.ceilingTexture.pixels().length);
+            bMaps = ensure(bMaps, scene.maps.length, INT);
+            bGrid = ensure(bGrid, scene.grid.length, INT);
+            bMeta = ensure(bMeta, scene.meta.length, INT);
+            bPortals = ensure(bPortals, scene.portals.length, INT);
+            bWall = ensure(bWall, renderFrame.wallTexture.pixels().length, INT);
+            bFinish = ensure(bFinish, renderFrame.finishTexture.pixels().length, INT);
+            bFloor = ensure(bFloor, renderFrame.floorTexture.pixels().length, INT);
+            bCeil = ensure(bCeil, renderFrame.ceilingTexture.pixels().length, INT);
+            if (bOut == null || bOut.elements() != Math.max(1L, (long) width * height)) {
+                if (bOut != null) device.release(bOut);
+                bOut = device.outputBuffer((long) width * height);
+            }
             if (!lutUploaded) {
-                bLut = program.buffer(4L * TONE_LUT.length);
-                program.write(bLut, TONE_LUT, TONE_LUT.length);
+                bLut = ensure(bLut, TONE_LUT.length, FLOAT);
+                device.upload(bLut, TONE_LUT, TONE_LUT.length);
                 lutUploaded = true;
             }
 
-            program.write(bMaps, scene.maps, scene.maps.length);
-            program.write(bGrid, scene.grid, scene.grid.length);
-            program.write(bMeta, scene.meta, scene.meta.length);
-            program.write(bPortals, scene.portals, scene.portals.length);
-            program.write(bDp, dp, dp.length);
-            program.write(bIp, ip, ip.length);
+            device.upload(bMaps, scene.maps, scene.maps.length);
+            device.upload(bGrid, scene.grid, scene.grid.length);
+            device.upload(bMeta, scene.meta, scene.meta.length);
+            device.upload(bPortals, scene.portals, scene.portals.length);
             if (renderFrame.wallTexture.pixels() != wallSrc) {
                 wallSrc = renderFrame.wallTexture.pixels();
-                program.write(bWall, wallSrc, wallSrc.length);
+                device.upload(bWall, wallSrc, wallSrc.length);
             }
             if (renderFrame.finishTexture.pixels() != finishSrc) {
                 finishSrc = renderFrame.finishTexture.pixels();
-                program.write(bFinish, finishSrc, finishSrc.length);
+                device.upload(bFinish, finishSrc, finishSrc.length);
             }
             if (renderFrame.floorTexture.pixels() != floorSrc) {
                 floorSrc = renderFrame.floorTexture.pixels();
-                program.write(bFloor, floorSrc, floorSrc.length);
+                device.upload(bFloor, floorSrc, floorSrc.length);
             }
             if (renderFrame.ceilingTexture.pixels() != ceilSrc) {
                 ceilSrc = renderFrame.ceilingTexture.pixels();
-                program.write(bCeil, ceilSrc, ceilSrc.length);
+                device.upload(bCeil, ceilSrc, ceilSrc.length);
             }
 
-            program.run(width, height, bMaps, bGrid, bMeta, bPortals, bWall, bFinish, bFloor, bCeil, bSdfW, bSdfF, bSm, bLut, bDp, bIp, bOut);
-            program.read(bOut, renderFrame.renderPixels, width * height);
+            ComputeDevice.Buffer[] inputs = {bMaps, bGrid, bMeta, bPortals, bWall, bFinish, bFloor, bCeil, bSdfW, bSdfF, bSm, bLut};
+            device.dispatch(width, height, inputs, bOut, ip, dp);
+            device.download(bOut, renderFrame.renderPixels, width * height);
         }
 
-        private static GpuProgram.Buffer ensure(GpuProgram.Buffer current, long bytes) {
-            long size = Math.max(4L, bytes);
-            if (current != null && current.bytes() == size) return current;
-            if (current != null) program.release(current);
-            return program.buffer(size);
+        private static void validateTextureBacking(String name, RuntimeTexture texture) {
+            if (texture == null || texture.pixels() == null) throw new IllegalStateException(name + " texture is null");
+            long expected = (long) texture.width() * texture.height();
+            if (texture.width() < 0 || texture.height() < 0 || expected != texture.pixels().length)
+                throw new IllegalStateException(name + " texture backing mismatch: " + texture.width() + "x" + texture.height()
+                        + " requires " + expected + " pixels, actual " + texture.pixels().length);
+        }
+        private ComputeDevice.Buffer ensure(ComputeDevice.Buffer current, long elements, ComputeDevice.Kind kind) {
+            long count = Math.max(1L, elements);
+            if (current != null && current.elements() == count && current.kind() == kind) return current;
+            if (current != null) device.release(current);
+            return device.buffer(count, kind);
         }
 
         private static int REFLECTION_STEPS_OF(int q) { return REFLECTION_STEPS[q]; }
@@ -794,18 +828,17 @@ public final class RayTracingEngine implements RenderEngine {
             return new Sdf(wall, finish, sm);
         }
 
-        private static void uploadSdf(SDFField[] fields) {
+        private void uploadSdf(SDFField[] fields) {
             if (sdfKey != null && Arrays.equals(sdfKey, fields)) return;
             Sdf sdf = buildSdf(fields);
-            bSdfW = ensure(bSdfW, 4L * sdf.wall.length);
-            bSdfF = ensure(bSdfF, 4L * sdf.finish.length);
-            bSm = ensure(bSm, 4L * sdf.sm.length);
-            program.write(bSdfW, sdf.wall, sdf.wall.length);
-            program.write(bSdfF, sdf.finish, sdf.finish.length);
-            program.write(bSm, sdf.sm, sdf.sm.length);
+            bSdfW = ensure(bSdfW, sdf.wall.length, FLOAT);
+            bSdfF = ensure(bSdfF, sdf.finish.length, FLOAT);
+            bSm = ensure(bSm, sdf.sm.length, INT);
+            device.upload(bSdfW, sdf.wall, sdf.wall.length);
+            device.upload(bSdfF, sdf.finish, sdf.finish.length);
+            device.upload(bSm, sdf.sm, sdf.sm.length);
             sdfKey = fields.clone();
         }
-
         private static int[][] layerMap(RenderFrame renderFrame, int l) { return l == 0 ? renderFrame.map : renderFrame.map3D[l - 1]; }
         private static int[] ipValues(RenderFrame renderFrame, Scene scene, int width, int height) {
             int q = Math.clamp(renderFrame.quality, 0, 2);
@@ -822,7 +855,10 @@ public final class RayTracingEngine implements RenderEngine {
         private static double[] dpValues(RenderFrame renderFrame, int width, int height) {
             double tanHalfFov = Fov.tanHalf();
             double verticalTan = tanHalfFov / ((double) width / height);
-            return new double[]{renderFrame.playerX, renderFrame.playerY, renderFrame.cameraHeight, Math.cos(renderFrame.cameraAngle), Math.sin(renderFrame.cameraAngle), Math.cos(renderFrame.cameraPitch), Math.sin(renderFrame.cameraPitch), tanHalfFov, verticalTan, renderFrame.skyTime};
+            return new double[]{renderFrame.playerX, renderFrame.playerY, renderFrame.cameraHeight,
+                    Math.cos(renderFrame.cameraAngle), Math.sin(renderFrame.cameraAngle),
+                    Math.cos(renderFrame.cameraPitch), Math.sin(renderFrame.cameraPitch), tanHalfFov, verticalTan,
+                    renderFrame.skyTime, renderFrame.wallTexture.pixels().length, renderFrame.finishTexture.pixels().length};
         }
         record Sdf(double[] wall, double[] finish, int[] sm) { }
 

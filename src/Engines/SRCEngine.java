@@ -1,6 +1,7 @@
 package Engines;
 
 import Project.Game.*;
+import Project.Gpu.*;
 import Project.Helpers.*;
 import Project.OpenCl.*;
 import java.awt.*;
@@ -41,6 +42,7 @@ public final class SRCEngine implements RenderEngine {
     @Override public String qualityHintKey() { return "mm.quality_rc"; }
     @Override public boolean hasHyperbolicGeometry() { return true; }
     @Override public boolean hasOpenCL() { return true; }
+    @Override public boolean supportsGpu(GpuBackend backend) { return backend.isGpu(); }
     //endregion
 
     //region Frame Lifecycle
@@ -54,7 +56,8 @@ public final class SRCEngine implements RenderEngine {
     @Override public void render(RenderFrame frame) {
         fr = frame;
         syncConfig(frame);
-        if (hasOpenCL() && cfgGeometry != MazeGenerator.GeometryMode.WRONG && Gpu.tryRender(frame)) {
+        GpuBackend backend = Accelerator.selected();
+        if (supportsGpu(backend) && cfgGeometry != MazeGenerator.GeometryMode.WRONG && Gpu.tryRender(frame, backend)) {
             copyRenderBuffer(frame);
             return;
         }
@@ -613,25 +616,31 @@ public final class SRCEngine implements RenderEngine {
     //region GPU Acceleration
     private static final class Gpu {
         private final String source = Project.OpenCl.KernelSource.load(SRCEngine.class, SkyCeiling.GPU_SOURCE);
-        private static Gpu instance;
-        private static boolean disabled;
+        private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
+        private final GpuBackend backend;
         private static final int DP_COUNT = 13, IP_COUNT = 14;
-        private final GpuProgram program = new GpuProgram(source, "src_render");
+        private GpuProgram program;
         private GpuProgram.Buffer maps, grid, meta, portals, camX, dp, ip, out, wall, finish, floor, ceil;
         private int[] wallSrc, finishSrc, floorSrc, ceilSrc;
 
-        private static boolean tryRender(RenderFrame renderFrame) { synchronized (GpuRuntime.LOCK) { return tryRenderLocked(renderFrame); } }
-        private static boolean tryRenderLocked(RenderFrame renderFrame) {
-            if (disabled || GpuRuntime.session() == null) return false;
+        private Gpu(GpuBackend backend) { this.backend = backend; }
+
+        private static boolean tryRender(RenderFrame renderFrame, GpuBackend backend) {
+            synchronized (GpuRuntime.LOCK) { return instances.computeIfAbsent(backend, Gpu::new).tryRenderLocked(renderFrame); }
+        }
+        private boolean tryRenderLocked(RenderFrame renderFrame) {
+            if (Accelerator.failed(backend, ID)) return false;
+            if (backend == GpuBackend.OPENCL && GpuRuntime.session() == null) return false;
             try {
-                if (instance == null) instance = new Gpu();
-                instance.render(renderFrame);
+                if (program == null) program = new GpuProgram(source, "src_render", HlslSource.load(SRCEngine.class), backend);
+                render(renderFrame);
                 return true;
             }
             catch (RuntimeException | Error exception) {
-                disabled = true;
                 exception.printStackTrace(System.err);
-                Project.OpenCl.GpuRuntime.reportFailure(ID, String.valueOf(exception));
+                if (program != null) program.close();
+                program = null;
+                Accelerator.reportFailure(backend, ID, String.valueOf(exception));
                 return false;
             }
         }
@@ -672,7 +681,8 @@ public final class SRCEngine implements RenderEngine {
             ceil = ensure(ceil, 4L * renderFrame.ceilingTexture.pixels().length);
             if (ceil != before || renderFrame.ceilingTexture.pixels() != ceilSrc) { ceilSrc = renderFrame.ceilingTexture.pixels(); program.write(ceil, ceilSrc, ceilSrc.length); }
 
-            boolean columns = renderFrame.cameraPitch == 0;
+            // The DirectX shader uses the exact per-pixel path; OpenCL keeps the column cache optimization.
+            boolean columns = backend == GpuBackend.OPENCL && renderFrame.cameraPitch == 0;
             program.run(width, columns ? 1 : height, maps, grid, meta, portals, wall, finish, floor, ceil, camX, dp, ip, out);
             program.read(out, renderFrame.renderPixels, width * height);
         }

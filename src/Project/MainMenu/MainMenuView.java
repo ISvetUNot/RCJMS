@@ -489,14 +489,14 @@ public class MainMenuView extends JPanel {
     }
     public void saveSettings() { saveSettings(NSLocalizedString.getLanguage(), currentStyle); }
     private void saveSettings(String language, Style style) {
-        try { SaveData.saveSettings(language, style, GameView.getRenderScale(), GameView.isVSyncEnabled(), GameView.getRenderEngineId(), GameView.getRenderEngineQuality(), windowWidth, windowHeight, fullscreen, GameView.isOpenClAcceleration()); }
+        try { SaveData.saveSettings(language, style, GameView.getRenderScale(), GameView.isVSyncEnabled(), GameView.getRenderEngineId(), GameView.getRenderEngineQuality(), windowWidth, windowHeight, fullscreen, GameView.getGpuBackend()); }
         catch (IOException exception) { Log.error(exception); }
     }
     private void applySavedSettings() {
         SaveData.Data savedData = SaveData.loadSettings();
         GameView.setRenderScale(savedData.renderScale);
         GameView.setVSyncEnabled(savedData.vsync);
-        GameView.setOpenClAcceleration(savedData.openCl);
+        GameView.setGpuBackend(savedData.gpu);
         GameView.setRenderEngineId(savedData.renderEngine);
         GameView.setRenderEngineQuality(savedData.renderEngineQuality);
         NSLocalizedString.setLanguage(savedData.language);
@@ -513,8 +513,8 @@ public class MainMenuView extends JPanel {
     public void setRenderScale(double scale) { GameView.setRenderScale(scale); }
     public boolean isVSyncEnabled() { return GameView.isVSyncEnabled(); }
     public void setVSyncEnabled(boolean enabled) { GameView.setVSyncEnabled(enabled); }
-    public boolean isOpenClAcceleration() { return GameView.isOpenClAcceleration(); }
-    public void setOpenClAcceleration(boolean enabled) { GameView.setOpenClAcceleration(enabled); }
+    public Project.Gpu.GpuBackend getGpuBackend() { return GameView.getGpuBackend(); }
+    public void setGpuBackend(Project.Gpu.GpuBackend backend) { GameView.setGpuBackend(backend); }
     public int getRenderEngine() { return GameView.getRenderEngine(); }
     public void setRenderEngine(int engine) { GameView.setRenderEngine(engine); syncGeometryWithEngine(); }
     public int getRenderEngineQuality() { return GameView.getRenderEngineQuality(); }

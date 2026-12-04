@@ -138,7 +138,7 @@ public class RCJMS extends JFrame {
     private void saveFullscreenSetting() {
         try {
             SaveData.Data data = SaveData.loadSettings();
-            SaveData.saveSettings(data.language, data.theme, data.renderScale, data.vsync, data.renderEngine, data.renderEngineQuality, GAME_WIDTH, GAME_HEIGHT, fullscreen, data.openCl);
+            SaveData.saveSettings(data.language, data.theme, data.renderScale, data.vsync, data.renderEngine, data.renderEngineQuality, GAME_WIDTH, GAME_HEIGHT, fullscreen, data.gpu);
         } catch (IOException exception) { Log.error(exception); }
     }
     //endregion

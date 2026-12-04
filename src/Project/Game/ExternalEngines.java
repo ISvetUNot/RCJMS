@@ -181,6 +181,7 @@ public final class ExternalEngines {
 
         @Override public boolean hasHyperbolicGeometry() { return inner.hasHyperbolicGeometry(); }
         @Override public boolean hasOpenCL() { return inner.hasOpenCL(); }
+        @Override public boolean supportsGpu(Project.Gpu.GpuBackend backend) { return inner.supportsGpu(backend); }
         @Override public String openClKey() { return inner.openClKey(); }
         @Override public boolean supportsMapSize(int width, int height) { return inner.supportsMapSize(width, height); }
 

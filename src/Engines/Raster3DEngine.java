@@ -1,6 +1,7 @@
 package Engines;
 
 import Project.Game.*;
+import Project.Gpu.*;
 import Project.Helpers.*;
 import Project.OpenCl.*;
 
@@ -69,6 +70,7 @@ public final class Raster3DEngine implements RenderEngine {
     @Override public String displayName() { return "3D"; }
     @Override public boolean hasHyperbolicGeometry() { return true; }
     @Override public boolean hasOpenCL() { return true; }
+    @Override public boolean supportsGpu(GpuBackend backend) { return backend.isGpu(); }
     //endregion
 
     //region Frame Rendering
@@ -81,7 +83,8 @@ public final class Raster3DEngine implements RenderEngine {
             Mesh[] meshes = meshesFor(renderFrame, layers);
             Target target = new Target(renderFrame, w, h, layers);
             project(target, meshes);
-            if (hasOpenCL() && Gpu.tryRender(renderFrame, target)) {
+            GpuBackend backend = Accelerator.selected();
+            if (supportsGpu(backend) && Gpu.tryRender(renderFrame, target, backend)) {
                 DDAEngine.copyRenderBuffer(renderFrame);
                 return;
             }
@@ -715,12 +718,16 @@ public final class Raster3DEngine implements RenderEngine {
         static final int TILE = 16;
         static final int DP_COUNT = 19, IP_COUNT = 14;
         private static final int[] NO_PIXELS = new int[1];
-        private static Gpu instance;
-        private static boolean disabled;
-        private final GpuProgram program = new GpuProgram(KernelSource.load(Raster3DEngine.class, SkyCeiling.GPU_SOURCE), "r3d_render");
+        private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
+        private final GpuBackend backend;
+        private GpuProgram program;
         private GpuProgram.Buffer tris, tileStart, tileList, ip, dp, apv, cells, lmeta, out;
         private final GpuProgram.Buffer[] tex = new GpuProgram.Buffer[4];
         private final int[][] texSrc = new int[4][];
+
+        private Gpu(GpuBackend backend) {
+            this.backend = backend;
+        }
 
         static void barycentric(double[] t, int o) {
             double sx0 = t[o + SX], sx1 = t[o + SX + 1], sx2 = t[o + SX + 2];
@@ -789,18 +796,22 @@ public final class Raster3DEngine implements RenderEngine {
             return meta;
         }
 
-        static boolean tryRender(RenderFrame renderFrame, Target target) { synchronized (GpuRuntime.LOCK) { return tryRenderLocked(renderFrame, target); } }
-        private static boolean tryRenderLocked(RenderFrame renderFrame, Target target) {
-            if (disabled || GpuRuntime.session() == null) return false;
+        static boolean tryRender(RenderFrame renderFrame, Target target, GpuBackend backend) {
+            synchronized (GpuRuntime.LOCK) { return instances.computeIfAbsent(backend, Gpu::new).tryRenderLocked(renderFrame, target); }
+        }
+        private boolean tryRenderLocked(RenderFrame renderFrame, Target target) {
+            if (Accelerator.failed(backend, ID)) return false;
+            if (backend == GpuBackend.OPENCL && GpuRuntime.session() == null) return false;
             try {
-                if (instance == null) instance = new Gpu();
-                instance.render(renderFrame, target);
+                if (program == null) program = new GpuProgram(KernelSource.load(Raster3DEngine.class, SkyCeiling.GPU_SOURCE), "r3d_render", HlslSource.load(Raster3DEngine.class), backend);
+                render(renderFrame, target);
                 return true;
             }
             catch (RuntimeException | Error exception) {
-                disabled = true;
                 exception.printStackTrace(System.err);
-                GpuRuntime.reportFailure(ID, String.valueOf(exception));
+                if (program != null) program.close();
+                program = null;
+                Accelerator.reportFailure(backend, ID, String.valueOf(exception));
                 return false;
             }
         }

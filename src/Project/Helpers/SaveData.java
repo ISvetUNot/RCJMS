@@ -1,5 +1,6 @@
 package Project.Helpers;
 
+import Project.Gpu.GpuBackend;
 import Project.Game.RenderEngines;
 import Project.StyleUI.Style;
 
@@ -18,7 +19,7 @@ public final class SaveData {
     public static final Style DEFAULT_THEME = Style.FLAT;
     public static final double DEFAULT_RENDER_SCALE = 1.0;
     public static final boolean DEFAULT_VSYNC = false;
-    public static final boolean DEFAULT_OPENCL = true;
+    public static final GpuBackend DEFAULT_GPU = GpuBackend.OPENCL;
     public static final int DEFAULT_RENDER_ENGINE_QUALITY = 1;
     public static final String DEFAULT_RENDER_ENGINE = "";
     public static final int DEFAULT_WINDOW_WIDTH = 960;
@@ -137,7 +138,8 @@ public final class SaveData {
                     if (scale >= 0.1 && scale <= 1.0) data.renderScale = scale;
                 }
                 case "vsync" -> data.vsync = Boolean.parseBoolean(value);
-                case "openCl" -> data.openCl = Boolean.parseBoolean(value);
+                case "gpu" -> { GpuBackend backend = GpuBackend.fromName(value); if (backend != null) data.gpu = backend; }
+                case "openCl" -> { if (!Boolean.parseBoolean(value)) data.gpu = GpuBackend.NONE; else if (!data.gpu.isGpu()) data.gpu = GpuBackend.OPENCL; }
                 case "doomMovement" -> data.doomMovement = Boolean.parseBoolean(value);
                 case "noCeiling" -> data.noCeiling = Boolean.parseBoolean(value);
                 case "textMode" -> data.textMode = Boolean.parseBoolean(value);
@@ -180,7 +182,7 @@ public final class SaveData {
     //endregion
 
     //region Saving
-    public static void saveSettings(String language, Style theme, double renderScale, boolean vsync, String renderEngine, int renderEngineQuality, int windowWidth, int windowHeight, boolean fullscreen, boolean openCl) throws IOException {
+    public static void saveSettings(String language, Style theme, double renderScale, boolean vsync, String renderEngine, int renderEngineQuality, int windowWidth, int windowHeight, boolean fullscreen, GpuBackend gpu) throws IOException {
         Data data = loadSettings();
         data.language = language;
         data.theme = theme;
@@ -191,7 +193,7 @@ public final class SaveData {
         data.windowWidth = windowWidth >= 960 ? windowWidth : DEFAULT_WINDOW_WIDTH;
         data.windowHeight = windowHeight >= 540 ? windowHeight : DEFAULT_WINDOW_HEIGHT;
         data.fullscreen = fullscreen;
-        data.openCl = openCl;
+        data.gpu = gpu == null ? DEFAULT_GPU : gpu;
         saveSettingsFile(data);
     }
     public static void saveGameplay(boolean doomMovement, boolean noCeiling, boolean textMode) throws IOException {
@@ -272,7 +274,8 @@ public final class SaveData {
         text.append("windowWidth=").append(data.windowWidth).append('\n');
         text.append("windowHeight=").append(data.windowHeight).append('\n');
         text.append("fullscreen=").append(data.fullscreen).append('\n');
-        text.append("openCl=").append(data.openCl).append('\n');
+        text.append("gpu=").append(data.gpu.label()).append('\n');
+        text.append("openCl=").append(data.gpu.isGpu()).append('\n');
         text.append("doomMovement=").append(data.doomMovement).append('\n');
         text.append("noCeiling=").append(data.noCeiling).append('\n');
         text.append("textMode=").append(data.textMode).append('\n');
@@ -346,7 +349,7 @@ public final class SaveData {
         public Style theme = DEFAULT_THEME;
         public double renderScale = DEFAULT_RENDER_SCALE;
         public boolean vsync = DEFAULT_VSYNC;
-        public boolean openCl = DEFAULT_OPENCL;
+        public GpuBackend gpu = DEFAULT_GPU;
         public int renderEngineQuality = DEFAULT_RENDER_ENGINE_QUALITY;
         public String renderEngine = DEFAULT_RENDER_ENGINE;
         public int windowWidth = DEFAULT_WINDOW_WIDTH;

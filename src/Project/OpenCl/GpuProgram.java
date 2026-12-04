@@ -1,5 +1,6 @@
 package Project.OpenCl;
 
+import Project.Gpu.*;
 import java.lang.foreign.*;
 
 import static java.lang.foreign.ValueLayout.*;
@@ -10,12 +11,23 @@ public final class GpuProgram implements AutoCloseable {
     private final OpenCLSession session;
     private final CL.Api api;
     private final MemorySegment program, kernel;
+    private final ComputeDevice directX;
     private boolean closed;
     //endregion
     //endregion
 
     //region Constructors
-    public GpuProgram(String source, String kernelName) {
+    public GpuProgram(String source, String kernelName) { this(source, kernelName, null, GpuBackend.OPENCL); }
+    public GpuProgram(String source, String kernelName, String hlsl, GpuBackend backend) {
+        if (backend != GpuBackend.OPENCL) {
+            session = null;
+            api = null;
+            program = MemorySegment.NULL;
+            kernel = MemorySegment.NULL;
+            directX = Accelerator.open(backend, source, kernelName, hlsl);
+            return;
+        }
+        directX = null;
         synchronized (GpuRuntime.LOCK) {
             OpenCLSession openCLSession = GpuRuntime.session();
             if (openCLSession == null) throw new OpenCLSession.Unavailable("no OpenCL session");
@@ -45,6 +57,7 @@ public final class GpuProgram implements AutoCloseable {
     //region Buffers
     public Buffer buffer(long bytes) {
         long size = Math.max(4L, bytes);
+        if (directX != null) return new Buffer(null, size, directX.buffer(bytes <= 0 ? 0 : Math.max(1L, size / 4), ComputeDevice.Kind.INT));
         synchronized (GpuRuntime.LOCK) {
             requireOpen();
             try (Arena arena = Arena.ofConfined()) {
@@ -57,6 +70,11 @@ public final class GpuProgram implements AutoCloseable {
     }
     public void release(Buffer buffer) {
         if (buffer == null) return;
+        if (directX != null) {
+            if (buffer.dx != null) directX.release(buffer.dx);
+            buffer.dx = null;
+            return;
+        }
         synchronized (GpuRuntime.LOCK) {
             if (buffer.alive() && !session.isClosed()) api.releaseMem(buffer.mem);
             buffer.mem = null;
@@ -64,7 +82,7 @@ public final class GpuProgram implements AutoCloseable {
     }
     private void requireLive(Buffer buffer) {
         requireOpen();
-        if (buffer == null || !buffer.alive()) throw new IllegalStateException("device buffer is released");
+        if (buffer == null || (directX == null ? !buffer.alive() : buffer.dx == null)) throw new IllegalStateException("device buffer is released");
     }
     private static void checkCount(Buffer buffer, int count, long elementBytes, int arrayLength) {
         if (count < 0 || count > arrayLength) throw new IllegalArgumentException("count " + count + " exceeds array length " + arrayLength);
@@ -77,6 +95,12 @@ public final class GpuProgram implements AutoCloseable {
     public void write(Buffer buffer, int[] values, int count) {
         if (count == 0) return;
         checkCount(buffer, count, 4L, values.length);
+        if (directX != null) {
+            requireLive(buffer);
+            ensureDirectKind(buffer, ComputeDevice.Kind.INT);
+            directX.upload(buffer.dx, values, count);
+            return;
+        }
         synchronized (GpuRuntime.LOCK) {
             requireLive(buffer);
             try (Arena arena = Arena.ofConfined()) {
@@ -89,6 +113,12 @@ public final class GpuProgram implements AutoCloseable {
     public void write(Buffer buffer, double[] values, int count) {
         if (count == 0) return;
         checkCount(buffer, count, 4L, values.length);
+        if (directX != null) {
+            requireLive(buffer);
+            ensureDirectKind(buffer, ComputeDevice.Kind.FLOAT);
+            directX.upload(buffer.dx, values, count);
+            return;
+        }
         synchronized (GpuRuntime.LOCK) {
             requireLive(buffer);
             try (Arena arena = Arena.ofConfined()) {
@@ -101,6 +131,11 @@ public final class GpuProgram implements AutoCloseable {
     public void read(Buffer buffer, int[] dst, int count) {
         if (count == 0) return;
         checkCount(buffer, count, 4L, dst.length);
+        if (directX != null) {
+            requireLive(buffer);
+            directX.download(buffer.dx, dst, count);
+            return;
+        }
         synchronized (GpuRuntime.LOCK) {
             requireLive(buffer);
             try (Arena arena = Arena.ofConfined()) {
@@ -111,6 +146,21 @@ public final class GpuProgram implements AutoCloseable {
         }
     }
     public void run(int width, int height, Buffer... args) {
+        if (directX != null) {
+            if (args.length < 2) throw new IllegalArgumentException("a compute dispatch needs input buffers and an output buffer");
+            ComputeDevice.Buffer[] inputs = new ComputeDevice.Buffer[args.length - 1];
+            for (int i = 0; i < args.length; i++) requireLive(args[i]);
+            for (int i = 0; i < inputs.length; i++) inputs[i] = args[i].dx;
+            Buffer output = args[args.length - 1];
+            if (!output.dxOutput) {
+                long elements = output.dx.elements();
+                directX.release(output.dx);
+                output.dx = directX.outputBuffer(elements);
+                output.dxOutput = true;
+            }
+            directX.dispatch(width, height, inputs, output.dx, new int[0], new double[0]);
+            return;
+        }
         synchronized (GpuRuntime.LOCK) {
             requireOpen();
             for (Buffer buffer : args) requireLive(buffer);
@@ -132,6 +182,12 @@ public final class GpuProgram implements AutoCloseable {
 
     //region Lifecycle
     @Override public void close() {
+        if (directX != null) {
+            if (closed) return;
+            closed = true;
+            directX.close();
+            return;
+        }
         synchronized (GpuRuntime.LOCK) {
             if (closed) return;
             closed = true;
@@ -142,7 +198,13 @@ public final class GpuProgram implements AutoCloseable {
     }
     private void requireOpen() {
         if (closed) throw new IllegalStateException("GPU program is closed");
-        if (session.isClosed()) throw new IllegalStateException("OpenCL session is closed");
+        if (session != null && session.isClosed()) throw new IllegalStateException("OpenCL session is closed");
+    }
+
+    private void ensureDirectKind(Buffer buffer, ComputeDevice.Kind kind) {
+        if (buffer.dx.kind() == kind) return;
+        directX.release(buffer.dx);
+        buffer.dx = directX.buffer(Math.max(1L, buffer.bytes / 4), kind);
     }
     //endregion
 
@@ -150,8 +212,11 @@ public final class GpuProgram implements AutoCloseable {
     public static final class Buffer {
         private MemorySegment mem;
         final long bytes;
+        private ComputeDevice.Buffer dx;
+        private boolean dxOutput;
 
-        private Buffer(MemorySegment mem, long bytes) { this.mem = mem; this.bytes = bytes; }
+        private Buffer(MemorySegment mem, long bytes) { this(mem, bytes, null); }
+        private Buffer(MemorySegment mem, long bytes, ComputeDevice.Buffer dx) { this.mem = mem; this.bytes = bytes; this.dx = dx; }
 
         public long bytes() { return bytes; }
         boolean alive() { return mem != null && mem.address() != 0; }

@@ -15,6 +15,7 @@ public interface RenderEngine {
     //region Capabilities
     boolean hasHyperbolicGeometry();
     default boolean hasOpenCL() { return false; }
+    default boolean supportsGpu(Project.Gpu.GpuBackend backend) { return backend == Project.Gpu.GpuBackend.OPENCL && hasOpenCL(); }
     default String openClKey() { return id(); }
     default boolean supportsMapSize(int width, int height) { return true; }
     //endregion

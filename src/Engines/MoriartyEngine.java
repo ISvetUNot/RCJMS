@@ -1,6 +1,7 @@
 package Engines;
 
 import Project.Game.*;
+import Project.Gpu.*;
 import Project.OpenCl.*;
 import Project.Helpers.*;
 import java.awt.*;
@@ -97,6 +98,7 @@ public final class MoriartyEngine implements RenderEngine {
     @Override public String qualityHintKey() { return "mm.quality_moriarty"; }
     @Override public boolean hasHyperbolicGeometry() { return false; }
     @Override public boolean hasOpenCL() { return true; }
+    @Override public boolean supportsGpu(GpuBackend backend) { return backend.isGpu(); }
     //endregion
 
     //region Lifecycle
@@ -114,7 +116,8 @@ public final class MoriartyEngine implements RenderEngine {
     }
     @Override public void render(RenderFrame frame) {
         fr = frame; syncConfig(frame);
-        if (hasOpenCL() && cfgGeometry != MazeGenerator.GeometryMode.WRONG && Gpu.tryRender(frame)) {
+        GpuBackend backend = Accelerator.selected();
+        if (supportsGpu(backend) && cfgGeometry != MazeGenerator.GeometryMode.WRONG && Gpu.tryRender(frame, backend)) {
             copyRenderBuffer(frame);
             return;
         }
@@ -1337,18 +1340,30 @@ public final class MoriartyEngine implements RenderEngine {
     //region GPU Acceleration
     static final class Gpu {
         private final String source = Project.OpenCl.KernelSource.load(MoriartyEngine.class, SkyCeiling.GPU_SOURCE);
-        private final GpuProgram primary = new GpuProgram(source, "mo_primary");
-        private final GpuProgram shade = new GpuProgram(source, "mo_shade");
-        private final GpuProgram columns = new GpuProgram(source, "mo_columns");
+        private final GpuBackend backend;
+        private final GpuProgram primary, shade, columns;
         private GpuProgram.Buffer maps, grid, meta, corners, sdf, portals, colBuf, kind, dist, wall, finish, floor, ceil, dp, ip, out;
         private int[] wallSrc, finishSrc, floorSrc, ceilSrc;
         private static final int DP_COUNT = 10, IP_COUNT = 19, COL_FLOATS = 35;
-        private static Gpu instance;
-        private static boolean disabled;
+        private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
         private static final java.util.IdentityHashMap<int[][], MapData> mapDataCache = new java.util.IdentityHashMap<>();
         private Object[] worldKey = new Object[0];
 
-        static boolean tryRender(RenderFrame renderFrame) { synchronized (GpuRuntime.LOCK) { return tryRenderLocked(renderFrame); } }
+        private Gpu(GpuBackend backend) {
+            this.backend = backend;
+            if (backend == GpuBackend.OPENCL) {
+                primary = new GpuProgram(source, "mo_primary");
+                shade = new GpuProgram(source, "mo_shade");
+                columns = new GpuProgram(source, "mo_columns");
+            } else {
+                primary = null;
+                columns = null;
+                shade = new GpuProgram(source, "mo_render", HlslSource.load(MoriartyEngine.class), backend);
+            }
+        }
+        static boolean tryRender(RenderFrame renderFrame, GpuBackend backend) {
+            synchronized (GpuRuntime.LOCK) { return instances.computeIfAbsent(backend, Gpu::new).tryRenderLocked(renderFrame); }
+        }
         static double[] cameraParams(RenderFrame renderFrame, int width, int height) {
             double dirX = Math.cos(renderFrame.cameraAngle), dirY = Math.sin(renderFrame.cameraAngle);
             double tanHalfFov = Fov.tanHalf();
@@ -1371,17 +1386,19 @@ public final class MoriartyEngine implements RenderEngine {
                     renderFrame.cameraPitch == 0 ? 1 : 0, renderFrame.skyCeiling ? 1 : 0
             };
         }
-        private static boolean tryRenderLocked(RenderFrame renderFrame) {
-            if (disabled || GpuRuntime.session() == null) return false;
+        private boolean tryRenderLocked(RenderFrame renderFrame) {
+            if (Accelerator.failed(backend, ID)) return false;
+            if (backend == GpuBackend.OPENCL && GpuRuntime.session() == null) return false;
             try {
-                if (instance == null) instance = new Gpu();
-                instance.render(renderFrame);
+                render(renderFrame);
                 return true;
             }
             catch (RuntimeException | Error exception) {
-                disabled = true;
                 exception.printStackTrace(System.err);
-                Project.OpenCl.GpuRuntime.reportFailure(ID, String.valueOf(exception));
+                if (primary != null) primary.close();
+                if (columns != null) columns.close();
+                shade.close();
+                Accelerator.reportFailure(backend, ID, String.valueOf(exception));
                 return false;
             }
         }
@@ -1397,8 +1414,10 @@ public final class MoriartyEngine implements RenderEngine {
             }
 
             final int count = width * height;
-            kind = ensure(kind, 4L * count);
-            dist = ensure(dist, 4L * count);
+            if (backend == GpuBackend.OPENCL) {
+                kind = ensure(kind, 4L * count);
+                dist = ensure(dist, 4L * count);
+            }
             dp = ensure(dp, 4L * DP_COUNT);
             ip = ensure(ip, 4L * IP_COUNT);
             out = ensure(out, 4L * count);
@@ -1419,11 +1438,15 @@ public final class MoriartyEngine implements RenderEngine {
             ceil = ensure(ceil, 4L * renderFrame.ceilingTexture.pixels().length);
             if (ceil != before || renderFrame.ceilingTexture.pixels() != ceilSrc) { ceilSrc = renderFrame.ceilingTexture.pixels(); shade.write(ceil, ceilSrc, ceilSrc.length); }
 
-            int edgeGrid = EDGE_GRID[Math.clamp(cfgQuality, 0, 2)];
-            colBuf = ensure(colBuf, 4L * width * (1 + edgeGrid) * COL_FLOATS);
-            if (renderFrame.cameraPitch == 0) columns.run(width * (1 + edgeGrid), 1, maps, grid, meta, corners, sdf, portals, colBuf, dp, ip);
-            if (edgeGrid > 1) primary.run(width, height, maps, grid, meta, corners, sdf, portals, colBuf, kind, dist, dp, ip);
-            shade.run(width, height, maps, grid, meta, corners, sdf, portals, wall, finish, floor, ceil, colBuf, kind, dist, out, dp, ip);
+            if (backend == GpuBackend.OPENCL) {
+                int edgeGrid = EDGE_GRID[Math.clamp(cfgQuality, 0, 2)];
+                colBuf = ensure(colBuf, 4L * width * (1 + edgeGrid) * COL_FLOATS);
+                if (renderFrame.cameraPitch == 0) columns.run(width * (1 + edgeGrid), 1, maps, grid, meta, corners, sdf, portals, colBuf, dp, ip);
+                if (edgeGrid > 1) primary.run(width, height, maps, grid, meta, corners, sdf, portals, colBuf, kind, dist, dp, ip);
+                shade.run(width, height, maps, grid, meta, corners, sdf, portals, wall, finish, floor, ceil, colBuf, kind, dist, out, dp, ip);
+            } else {
+                shade.run(width, height, maps, grid, meta, corners, sdf, portals, wall, finish, floor, ceil, dp, ip, out);
+            }
             shade.read(out, renderFrame.renderPixels, count);
         }
 
