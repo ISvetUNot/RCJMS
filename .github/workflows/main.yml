@@ -47,6 +47,9 @@ jobs:
           fi
           # OpenCL kernels are loaded as resources next to their engine classes
           (cd src && find . -name "*.cl" -exec cp --parents {} ../build/ \;)
+          # HLSL source and precompiled SPIR-V kernels are loaded by the GPU engines
+          (cd src && find . -name "*.hlsl" -exec cp --parents {} ../build/ \;)
+          (cd src && find . -name "*.spv" -exec cp --parents {} ../build/ \;)
 
       - name: Create JAR
         shell: bash
@@ -63,6 +66,8 @@ jobs:
           jar --describe-module --file RCJMS.jar || true
           jar tf RCJMS.jar
           jar tf RCJMS.jar | grep -q '\.cl$' || { echo "::error::.cl kernels missing from JAR"; exit 1; }
+          jar tf RCJMS.jar | grep -q '\.hlsl$' || { echo "::error::.hlsl kernels missing from JAR"; exit 1; }
+          jar tf RCJMS.jar | grep -q '\.spv$' || { echo "::error::.spv kernels missing from JAR"; exit 1; }
 
       - name: Prepare jpackage input
         shell: bash
