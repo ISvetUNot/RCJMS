@@ -1,4 +1,4 @@
-package Project.OpenCl;
+package Project.Gpu;
 
 import java.util.Map;
 import java.util.function.Consumer;
@@ -36,9 +36,7 @@ public final class GpuRuntime {
         ensureStarted();
         return session;
     }
-    private static void ensureStarted() {
-        if (started.compareAndSet(false, true)) startProbe();
-    }
+    private static void ensureStarted() { if (started.compareAndSet(false, true)) startProbe(); }
     private static void startProbe() {
         if ("off".equalsIgnoreCase(System.getProperty("rcjms.opencl", "auto").trim())) {
             status = "OpenCL disabled by -Drcjms.opencl=off";
@@ -96,6 +94,10 @@ public final class GpuRuntime {
     public static void reportFailure(String engineId, String reason) {
         failures.put(engineId, reason);
         emit("[OpenCL] " + engineId + " GPU rendering disabled, using CPU: " + reason);
+    }
+    public static void clearFailure(String engineId) {
+        if (engineId == null) failures.clear();
+        else failures.remove(engineId);
     }
     //endregion
 

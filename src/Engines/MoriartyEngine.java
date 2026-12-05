@@ -2,7 +2,6 @@ package Engines;
 
 import Project.Game.*;
 import Project.Gpu.*;
-import Project.OpenCl.*;
 import Project.Helpers.*;
 import java.awt.*;
 import java.util.Arrays;
@@ -1339,7 +1338,7 @@ public final class MoriartyEngine implements RenderEngine {
 
     //region GPU Acceleration
     static final class Gpu {
-        private final String source = Project.OpenCl.KernelSource.load(MoriartyEngine.class, SkyCeiling.GPU_SOURCE);
+        private final String source = Project.Gpu.KernelSource.load(MoriartyEngine.class, SkyCeiling.GPU_SOURCE);
         private final GpuBackend backend;
         private final GpuProgram primary, shade, columns;
         private GpuProgram.Buffer maps, grid, meta, corners, sdf, portals, colBuf, kind, dist, wall, finish, floor, ceil, dp, ip, out;

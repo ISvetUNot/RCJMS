@@ -165,12 +165,12 @@ public final class EngineBuilder {
         List<Issue> r = new ArrayList<>();
         if (!ckProject.openCl || clSource == null) return r;
         long until = System.currentTimeMillis() + 4000;
-        while (Project.OpenCl.GpuRuntime.healthFor(ckProject.name) == Project.OpenCl.GpuRuntime.Health.PROBING && System.currentTimeMillis() < until)
+        while (Project.Gpu.GpuRuntime.healthFor(ckProject.name) == Project.Gpu.GpuRuntime.Health.PROBING && System.currentTimeMillis() < until)
             try { Thread.sleep(100); } catch (InterruptedException exception) { Thread.currentThread().interrupt(); break; }
-        switch (Project.OpenCl.GpuRuntime.healthFor(ckProject.name)) {
+        switch (Project.Gpu.GpuRuntime.healthFor(ckProject.name)) {
             case READY -> {
                 for (int k = 0; k < ckProject.passCount(); k++) {
-                    try { new Project.OpenCl.GpuProgram(clSource, CodeGen.kernelName(ckProject, k)).close(); }
+                    try { new Project.Gpu.GpuProgram(clSource, CodeGen.kernelName(ckProject, k)).close(); }
                     catch (RuntimeException exception) {
                         r.add(err(L.f("ec.b.kernelError", exception.getMessage())));
                         return r;
@@ -178,7 +178,7 @@ public final class EngineBuilder {
                 }
                 r.add(new Issue(false, -1, L.t("ec.b.kernelOk")));
             }
-            case UNAVAILABLE -> r.add(new Issue(false, -1, L.f("ec.b.noOpenCl", Project.OpenCl.GpuRuntime.reasonFor(ckProject.name))));
+            case UNAVAILABLE -> r.add(new Issue(false, -1, L.f("ec.b.noOpenCl", Project.Gpu.GpuRuntime.reasonFor(ckProject.name))));
             case PROBING -> r.add(new Issue(false, -1, L.t("ec.b.probing")));
             case OFF -> r.add(new Issue(false, -1, L.t("ec.b.clOff")));
         }

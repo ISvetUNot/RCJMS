@@ -3,7 +3,6 @@ package Engines;
 import Project.Game.*;
 import Project.Gpu.*;
 import Project.Helpers.*;
-import Project.OpenCl.*;
 import java.awt.*;
 import java.util.Arrays;
 import java.util.function.IntConsumer;
@@ -988,7 +987,7 @@ public final class RayMarchingEngine  implements RenderEngine {
 
     //region GPU Acceleration
     static final class Gpu {
-        private final String source = Project.OpenCl.KernelSource.load(RayMarchingEngine.class, SkyCeiling.GPU_SOURCE);
+        private final String source = Project.Gpu.KernelSource.load(RayMarchingEngine.class, SkyCeiling.GPU_SOURCE);
         private static final int DP_COUNT = 12, IP_COUNT = 15;
         private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
         private final GpuBackend backend;

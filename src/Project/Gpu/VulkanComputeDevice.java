@@ -639,12 +639,14 @@ public final class VulkanComputeDevice implements ComputeDevice {
         }
 
         private static SymbolLookup loadLibrary() {
-            String[] names = System.getProperty("os.name", "").toLowerCase().contains("win") ? new String[]{"vulkan-1.dll"} : new String[]{"libvulkan.so.1", "libvulkan.so"};
+            String os = System.getProperty("os.name", "").toLowerCase();
+            String[] names = os.contains("win") ? new String[]{"vulkan-1.dll"}
+                    : os.contains("mac") || os.contains("darwin") ? new String[]{"libvulkan.1.dylib", "libvulkan.dylib", "libvulkan.1.dylib"} : new String[]{"libvulkan.so.1", "libvulkan.so"};
             for (String name : names) {
                 try { return SymbolLookup.libraryLookup(name, Arena.global()); }
                 catch (IllegalArgumentException ignored) { }
             }
-            throw new IllegalStateException("Vulkan loader was not found (install the Vulkan runtime/driver)");
+            throw new IllegalStateException("no Vulkan driver (Vulkan loader was not found; install a Vulkan runtime/driver)");
         }
     }
 }

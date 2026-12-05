@@ -66,10 +66,10 @@ final class GameConsoleCommands {
     private void reportGpuState(RenderEngine engine) {
         GpuBackend backend = host.gpuBackend();
         if (engine == null || !backend.isGpu() || !engine.supportsGpu(backend)) return;
-        Project.OpenCl.GpuRuntime.Health health = Accelerator.healthFor(backend, engine.openClKey());
-        if (health == Project.OpenCl.GpuRuntime.Health.UNAVAILABLE)
+        Project.Gpu.GpuRuntime.Health health = Accelerator.healthFor(backend, engine.openClKey());
+        if (health == Project.Gpu.GpuRuntime.Health.UNAVAILABLE)
             host.console().log(DevConsole.Level.WARN, backend.label() + " is not usable: " + Accelerator.reasonFor(backend, engine.openClKey()));
-        else if (health == Project.OpenCl.GpuRuntime.Health.PROBING) host.console().log(DevConsole.Level.INFO, backend.label() + " is still being checked");
+        else if (health == Project.Gpu.GpuRuntime.Health.PROBING) host.console().log(DevConsole.Level.INFO, backend.label() + " is still being checked");
     }
     private void persistSettings(String engineId, GpuBackend gpu) {
         try {
@@ -111,7 +111,7 @@ final class GameConsoleCommands {
             args.info("engine: " + (engine == null ? "none" : engine.id() + " (" + engine.displayName() + ")"));
             args.info("accelerator: " + backend.label());
             if (engine != null && backend.isGpu() && engine.supportsGpu(backend)) {
-                Project.OpenCl.GpuRuntime.Health health = Accelerator.healthFor(backend, engine.openClKey());
+                Project.Gpu.GpuRuntime.Health health = Accelerator.healthFor(backend, engine.openClKey());
                 String reason = Accelerator.reasonFor(backend, engine.openClKey());
                 args.info("GPU: " + health + (reason.isEmpty() ? "" : " (" + reason + ")"));
             }

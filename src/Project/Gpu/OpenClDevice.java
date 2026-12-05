@@ -1,7 +1,5 @@
 package Project.Gpu;
 
-import Project.OpenCl.GpuProgram;
-
 public final class OpenClDevice implements ComputeDevice {
     //region Variables
     private final GpuProgram program;

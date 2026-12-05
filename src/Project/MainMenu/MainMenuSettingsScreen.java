@@ -27,7 +27,7 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
     private static final String[] QUALITY_KEYS = {"mm.quality_low", "mm.quality_medium", "mm.quality_high", "mm.quality_auto"};
     private static final String QUALITY_AUTO_HINT_KEY = "mm.quality_auto_hint";
     private static final String NO_ENGINE_LABEL = "—";
-    private static final GpuBackend[] GPUS = GpuBackend.values();
+    private GpuBackend[] GPUS = GpuBackend.values();
     private final String[] engineNames = RenderEngines.names().length == 0 ? new String[]{NO_ENGINE_LABEL} : RenderEngines.names();
     private final String[] engineHintKeys = RenderEngines.hintKeys();
     private final String[] qualityHintKeys = RenderEngines.qualityHintKeys();
@@ -351,7 +351,16 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
         gpuBox.addActionListener(_ -> {
             int index = gpuBox.getSelectedIndex();
             if (!syncing && index >= 0 && index < GPUS.length) {
-                menu.setGpuBackend(GPUS[index]);
+                GpuBackend requested = GPUS[index];
+                RenderEngine engine = selectedEngine();
+                if (engine != null && requested.isGpu() && Accelerator.failed(requested, engine.openClKey())) {
+                    gpuHint.setToolTipText(Accelerator.reasonFor(requested, engine.openClKey()));
+                    gpuHint.setLocalizationKey("mm.gpu_unavailable");
+                    gpuBox.setSelectedIndex(gpuIndexFor(menu.getGpuBackend()));
+                    updateGpuState();
+                    return;
+                }
+                menu.setGpuBackend(requested);
                 menu.saveSettings();
                 updateGpuState();
             }
@@ -371,6 +380,7 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
             int index = engineBox.getSelectedIndex();
             if (!syncing && index >= 0 && index < engineNames.length && !RenderEngines.all().isEmpty()) {
                 menu.setRenderEngine(index);
+                rebuildGpuOptions();
                 updateEngineHints(index);
                 updateGpuState();
                 menu.saveSettings();
@@ -418,6 +428,7 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
             engineBox.setEnabled(!RenderEngines.all().isEmpty());
             qualityBox.setSelectedIndex(menu.getRenderEngineQuality());
             updateEngineHints(engine);
+            rebuildGpuOptions();
             gpuBox.setSelectedIndex(gpuIndexFor(menu.getGpuBackend()));
             updateGpuState();
             doomMovementToggle.setSelected(GameView.isDoomMovement());
@@ -479,11 +490,12 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
 
     //region Accelerator Status
     private static String[] gpuNames() {
-        String[] names = new String[GPUS.length];
-        for (int i = 0; i < GPUS.length; i++) names[i] = GPUS[i].label();
+        GpuBackend[] available = GpuBackend.values();
+        String[] names = new String[available.length];
+        for (int i = 0; i < available.length; i++) names[i] = available[i].label();
         return names;
     }
-    private static int gpuIndexFor(GpuBackend backend) {
+    private int gpuIndexFor(GpuBackend backend) {
         for (int i = 0; i < GPUS.length; i++) if (GPUS[i] == backend) return i;
         return GPUS.length - 1;
     }
@@ -496,13 +508,13 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
         boolean supported = !gpu || (engine != null && engine.supportsGpu(backend));
         gpuBox.setEnabled(engine != null);
 
-        Project.OpenCl.GpuRuntime.Health health = !gpu || !supported ? Project.OpenCl.GpuRuntime.Health.OFF
+        Project.Gpu.GpuRuntime.Health health = !gpu || !supported ? Project.Gpu.GpuRuntime.Health.OFF
                 : Accelerator.healthFor(backend, engine.openClKey());
         if (!supported) {
             gpuHint.setToolTipText(null);
             gpuHint.setLocalizationKey("mm.gpu_unsupported");
         }
-        else if (health == Project.OpenCl.GpuRuntime.Health.UNAVAILABLE) showGpuProblem(Accelerator.reasonFor(backend, engine.openClKey()));
+        else if (health == Project.Gpu.GpuRuntime.Health.UNAVAILABLE) showGpuProblem(Accelerator.reasonFor(backend, engine.openClKey()));
         else {
             gpuHint.setToolTipText(null);
             gpuHint.setLocalizationKey("mm.gpu_hint");
@@ -516,9 +528,39 @@ public final class MainMenuSettingsScreen extends MainMenuPanel {
         };
         gpuDot.setColor(dot);
 
-        if (health == Project.OpenCl.GpuRuntime.Health.PROBING) {
+        if (health == Project.Gpu.GpuRuntime.Health.PROBING) {
             if (!probeWatcher.isRunning()) probeWatcher.start();
         } else probeWatcher.stop();
+    }
+    private void rebuildGpuOptions() {
+        RenderEngine engine = selectedEngine();
+        GpuBackend previous = menu.getGpuBackend();
+        GPUS = engine == null ? new GpuBackend[]{GpuBackend.NONE} : java.util.Arrays.stream(GpuBackend.values()).filter(backend -> backend == GpuBackend.NONE || engine.supportsGpu(backend)).toArray(GpuBackend[]::new);
+        gpuBox.removeAllItems();
+        for (GpuBackend backend : GPUS) {
+            String label = backend.label();
+            if (engine != null && backend.isGpu() && Accelerator.failed(backend, engine.openClKey())) label += " — " + missingLabel(backend);
+            gpuBox.addItem(label);
+        }
+        int selected = gpuIndexFor(previous);
+        gpuBox.setSelectedIndex(selected);
+        if (GPUS[selected] != previous) {
+            menu.setGpuBackend(GPUS[selected]);
+            menu.saveSettings();
+        }
+    }
+    private RenderEngine selectedEngine() {
+        int index = engineBox.getSelectedIndex();
+        List<RenderEngine> engines = RenderEngines.all();
+        return index >= 0 && index < engines.size() ? engines.get(index) : null;
+    }
+    private static String missingLabel(GpuBackend backend) {
+        return switch (backend) {
+            case OPENCL -> "no OpenCL driver";
+            case VULKAN -> "no Vulkan driver";
+            case DIRECTX11, DIRECTX12 -> "DirectX unavailable";
+            case NONE -> "";
+        };
     }
     private void showGpuProblem(String reason) {
         String full = reason == null ? "" : reason.strip();

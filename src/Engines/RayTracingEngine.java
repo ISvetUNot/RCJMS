@@ -4,7 +4,6 @@ import Project.Game.*;
 import Project.Helpers.*;
 import java.awt.*;
 import java.util.function.IntConsumer;
-import Project.OpenCl.*;
 import Project.Gpu.*;
 import java.util.Arrays;
 
@@ -696,7 +695,7 @@ public final class RayTracingEngine implements RenderEngine {
             if (Accelerator.failed(backend, ID)) return false;
             if (backend == GpuBackend.OPENCL && GpuRuntime.session() == null) return false;
             try {
-                if (device == null) device = Accelerator.open(backend, Project.OpenCl.KernelSource.load(RayTracingEngine.class, SkyCeiling.GPU_SOURCE), "rt_render", HlslSource.load(RayTracingEngine.class));
+                if (device == null) device = Accelerator.open(backend, Project.Gpu.KernelSource.load(RayTracingEngine.class, SkyCeiling.GPU_SOURCE), "rt_render", HlslSource.load(RayTracingEngine.class));
                 render(renderFrame);
                 return true;
             }

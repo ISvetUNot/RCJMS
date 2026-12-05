@@ -3,7 +3,6 @@ package Engines;
 import Project.Game.*;
 import Project.Gpu.*;
 import Project.Helpers.*;
-import Project.OpenCl.*;
 
 import java.util.ArrayList;
 import java.util.Arrays;

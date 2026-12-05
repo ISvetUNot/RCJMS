@@ -42,7 +42,7 @@ public final class D3D11Device implements ComputeDevice {
     private D3D11Device() {}
     public static D3D11Device open(String hlsl) { return open(hlsl, "rt_render"); }
     public static D3D11Device open(String hlsl, String kernel) {
-        if (!Com.isWindows()) throw new IllegalStateException("DirectX 11 is available only on Windows");
+        if (!Com.supportsDirectX()) throw new IllegalStateException("DirectX 11 requires Windows or Wine");
         D3D11Device created = new D3D11Device();
         try {
             created.init(hlsl, kernel);

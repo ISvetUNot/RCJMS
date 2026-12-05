@@ -1,7 +1,5 @@
 package Project.Gpu;
 
-import Project.OpenCl.GpuRuntime;
-
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -18,6 +16,7 @@ public final class Accelerator {
     //region Selection
     public static GpuBackend selected() { return selected; }
     public static void select(GpuBackend backend) {
+        clearFailure(backend, null);
         selected = backend;
         GpuRuntime.setEnabled(backend == GpuBackend.OPENCL);
     }
@@ -33,17 +32,28 @@ public final class Accelerator {
         };
     }
     public static String reasonFor(GpuBackend backend, String engineId) {
-        if (backend == GpuBackend.OPENCL) return GpuRuntime.reasonFor(engineId);
+        if (backend == GpuBackend.OPENCL) {
+            String reason = GpuRuntime.reasonFor(engineId);
+            return reason == null || reason.isBlank() ? "no OpenCL driver/runtime" : reason;
+        }
         String failure = failures.get(key(backend, engineId));
         if (failure != null) return failure;
         if (backend == GpuBackend.VULKAN) return VulkanComputeDevice.unavailableReason();
-        return Com.isWindows() ? "" : backend.label() + " is available only on Windows";
+        if (backend == GpuBackend.DIRECTX11 || backend == GpuBackend.DIRECTX12) {
+            if (!Com.supportsDirectX()) return "DirectX is unavailable: requires Windows or Wine";
+            try { Com.dedicatedAdapter(); return ""; }
+            catch (Throwable error) { return "no DirectX driver/runtime: " + error.getMessage(); }
+        }
+        return "";
     }
     public static boolean failed(GpuBackend backend, String engineId) {
         if (backend == GpuBackend.OPENCL) return GpuRuntime.healthFor(engineId) == GpuRuntime.Health.UNAVAILABLE;
         if (backend == GpuBackend.VULKAN) return failures.containsKey(key(backend, engineId)) || !VulkanComputeDevice.isAvailable();
-        return backend != GpuBackend.NONE && (!Com.isWindows() || failures.containsKey(key(backend, engineId)));
+        if (backend == GpuBackend.DIRECTX11 || backend == GpuBackend.DIRECTX12)
+            return failures.containsKey(key(backend, engineId)) || !Com.supportsDirectX() || !directXAvailable();
+        return false;
     }
+    private static boolean directXAvailable() { try { Com.dedicatedAdapter(); return true; } catch (Throwable ignored) { return false; } }
     public static void reportFailure(GpuBackend backend, String engineId, String reason) {
         if (backend == GpuBackend.OPENCL) {
             GpuRuntime.reportFailure(engineId, reason);
@@ -51,6 +61,16 @@ public final class Accelerator {
         }
         failures.put(key(backend, engineId), reason);
         GpuRuntime.log("[" + backend.label() + "] " + engineId + " GPU rendering disabled, using CPU: " + reason);
+    }
+    /** Allows retrying an accelerator after a transient device or driver failure. */
+    public static void clearFailure(GpuBackend backend, String engineId) {
+        if (backend == null || backend == GpuBackend.NONE) return;
+        if (backend == GpuBackend.OPENCL) {
+            GpuRuntime.clearFailure(engineId);
+            return;
+        }
+        if (engineId == null) failures.keySet().removeIf(key -> key.startsWith(backend.name() + '|'));
+        else failures.remove(key(backend, engineId));
     }
     private static String key(GpuBackend backend, String engineId) { return backend.name() + '|' + engineId; }
     //endregion

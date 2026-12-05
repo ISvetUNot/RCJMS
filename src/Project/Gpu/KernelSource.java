@@ -1,4 +1,4 @@
-package Project.OpenCl;
+package Project.Gpu;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;

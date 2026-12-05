@@ -205,11 +205,9 @@ public final class CodeGen {
         StringBuilder stringBuilder = new StringBuilder();
         stringBuilder.append("// Made By Render Engine Creator (RCJMS) Automatically.\n");
         stringBuilder.append("// DO NOT Edit Code: After Next Save Changes Will Be Lost.\n");
-        stringBuilder.append("import Project.Game.RenderEngine;\n");
-        stringBuilder.append("import Project.Game.RenderFrame;\n");
-        stringBuilder.append("import Project.Helpers.MazeGenerator;\n");
-        stringBuilder.append("import Project.Helpers.PortalData;\n");
-        if (ckProject.openCl) stringBuilder.append("import Project.OpenCl.GpuProgram;\nimport Project.OpenCl.GpuRuntime;\n");
+        stringBuilder.append("import Project.Game.*;\n");
+        stringBuilder.append("import Project.Helpers.*;\n");
+        if (ckProject.openCl) stringBuilder.append("import Project.Gpu.*;\n");
         stringBuilder.append("\npublic final class ").append(cls).append(" implements RenderEngine {\n");
         stringBuilder.append("\tprivate static final String ID = ").append(Json.quote(ckProject.name)).append(";\n");
         stringBuilder.append("\tprivate static final String TITLE = ").append(Json.quote(ckProject.title)).append(";\n");
@@ -224,7 +222,7 @@ public final class CodeGen {
         stringBuilder.append("\tprivate static final long T0 = System.nanoTime();\n");
         if (ckProject.openCl) {
             stringBuilder.append("\tprivate static final class Kernel {\n");
-            stringBuilder.append("\t\tstatic final String SOURCE = Project.OpenCl.KernelSource.load(").append(cls).append(".class);\n");
+            stringBuilder.append("\t\tstatic final String SOURCE = Project.Gpu.KernelSource.load(").append(cls).append(".class);\n");
             stringBuilder.append("\t}\n");
             stringBuilder.append("\tprivate static final String[] KERNEL_NAMES = {");
             for (int k = 0; k < passes; k++) stringBuilder.append(k > 0 ? ", " : "").append(Json.quote(kernelName(ckProject, k)));

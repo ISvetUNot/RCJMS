@@ -3,7 +3,6 @@ package Engines;
 import Project.Game.*;
 import Project.Gpu.*;
 import Project.Helpers.*;
-import Project.OpenCl.*;
 import java.awt.*;
 import java.util.function.IntConsumer;
 
@@ -615,7 +614,7 @@ public final class SRCEngine implements RenderEngine {
 
     //region GPU Acceleration
     private static final class Gpu {
-        private final String source = Project.OpenCl.KernelSource.load(SRCEngine.class, SkyCeiling.GPU_SOURCE);
+        private final String source = Project.Gpu.KernelSource.load(SRCEngine.class, SkyCeiling.GPU_SOURCE);
         private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
         private final GpuBackend backend;
         private static final int DP_COUNT = 13, IP_COUNT = 14;

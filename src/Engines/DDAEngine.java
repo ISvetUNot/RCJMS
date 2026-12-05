@@ -5,7 +5,6 @@ import Project.Gpu.*;
 import Project.Helpers.*;
 import java.awt.*;
 import java.util.function.IntConsumer;
-import Project.OpenCl.*;
 
 public final class DDAEngine implements RenderEngine {
     //region Variables
@@ -427,7 +426,7 @@ public final class DDAEngine implements RenderEngine {
         double L = Math.sqrt(rdX * rdX + rdY * rdY);
         return new double[]{rdX / L, rdY / L, L, -(py - horizon) / (focal * Fov.zoom())};
     }
-    private static TraceHit traceHyp(RenderFrame renderFrame, double ox, double oy, double z0, double ux, double uy, double L, double slope, TraceHit result) {
+    private static void traceHyp(RenderFrame renderFrame, double ox, double oy, double z0, double ux, double uy, double L, double slope, TraceHit result) {
         result.reset();
         final int[][] m = renderFrame.map;
         final int mapWidth = m[0].length, mapHeight = m.length;
@@ -490,7 +489,6 @@ public final class DDAEngine implements RenderEngine {
             result.x = ox + ux * planeLimit; result.y = oy + uy * planeLimit;
             result.dirX = ux / len; result.dirY = uy / len; result.dirZ = dzdd / len;
         }
-        return result;
     }
     private static double hypFloorDistance(double z0, double slope, double L) {
         if (slope >= 0 || z0 <= 1e-9) return Double.POSITIVE_INFINITY;
@@ -823,7 +821,7 @@ public final class DDAEngine implements RenderEngine {
 
     //region GPU Acceleration
     static final class Gpu {
-        private final String source = Project.OpenCl.KernelSource.load(DDAEngine.class, SkyCeiling.GPU_SOURCE);
+        private final String source = Project.Gpu.KernelSource.load(DDAEngine.class, SkyCeiling.GPU_SOURCE);
         private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
         private final GpuBackend backend;
         private static final int DP_COUNT = 12, IP_COUNT = 14;

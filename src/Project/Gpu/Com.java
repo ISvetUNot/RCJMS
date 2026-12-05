@@ -31,6 +31,8 @@ final class Com {
 
     //region Platform
     static boolean isWindows() { return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win"); }
+    static boolean isWine() { return System.getenv("WINEPREFIX") != null || System.getenv("WINELOADERNOEXEC") != null || System.getProperty("wine.version") != null; }
+    static boolean supportsDirectX() { return isWindows() || isWine(); }
     //endregion
 
     //region Adapters
@@ -70,7 +72,7 @@ final class Com {
                 }
             }
             finally { release(factory); }
-            Project.OpenCl.GpuRuntime.log("[DXGI] adapter for DirectX: " + bestName + ", " + (bestMemory >> 20) + " MB dedicated memory");
+            GpuRuntime.log("[DXGI] adapter for DirectX: " + bestName + ", " + (bestMemory >> 20) + " MB dedicated memory");
             return best;
         }
     }

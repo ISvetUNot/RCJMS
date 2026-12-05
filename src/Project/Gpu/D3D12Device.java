@@ -85,7 +85,7 @@ public final class D3D12Device implements ComputeDevice {
         return open(hlsl, "rt_render");
     }
     public static D3D12Device open(String hlsl, String kernel) {
-        if (!Com.isWindows()) throw new IllegalStateException("DirectX 12 is available only on Windows");
+        if (!Com.supportsDirectX()) throw new IllegalStateException("DirectX 12 requires Windows or Wine");
         D3D12Device created = new D3D12Device();
         try {
             created.init(hlsl, kernel);
@@ -403,7 +403,7 @@ public final class D3D12Device implements ComputeDevice {
         gpuMillisecondsSum += (end - begin) * 1000.0 / timestampFrequency;
         frames++;
         if (frames % REPORT_EVERY == 0) {
-            Project.OpenCl.GpuRuntime.log(String.format(Locale.ROOT,
+            GpuRuntime.log(String.format(Locale.ROOT,
                     "[DirectX12] GPU time: %.3f ms per frame, average over the last %d frames", gpuMillisecondsSum / REPORT_EVERY, REPORT_EVERY));
             gpuMillisecondsSum = 0;
         }

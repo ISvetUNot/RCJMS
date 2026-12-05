@@ -1,4 +1,4 @@
-package Project.OpenCl;
+package Project.Gpu;
 
 import java.lang.foreign.*;
 import java.util.concurrent.*;
@@ -123,11 +123,9 @@ public final class OpenCLSession implements AutoCloseable {
         return "OpenCL unavailable: " + t;
     }
     public static final class Unavailable extends RuntimeException {
-public Unavailable(String message) { super(message); }
+    public Unavailable(String message) { super(message); }
 }
-    public record Outcome(OpenCLSession session, String reason) {
-    public boolean available() { return session != null; }
- }
+    public record Outcome(OpenCLSession session, String reason) { public boolean available() { return session != null; } }
     //endregion
 
     //region Self Test Runs

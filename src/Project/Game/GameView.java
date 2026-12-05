@@ -330,7 +330,7 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
             consoleReady = true;
             new GameConsoleCommands(new ConsoleBridge()).register();
             eachModule(feature -> feature.onConsoleReady(gameContext));
-            Project.OpenCl.GpuRuntime.setLogSink(line -> {
+            Project.Gpu.GpuRuntime.setLogSink(line -> {
                 boolean warning = line.contains("disabled") || line.contains("unavailable");
                 if (verboseLog || warning)
                     console.log(warning ? DevConsole.Level.WARN : DevConsole.Level.INFO, line);
@@ -1177,8 +1177,8 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         RenderEngine engine = RenderEngines.find(renderEngineId);
         GpuBackend backend = Accelerator.selected();
         boolean on = backend.isGpu() && engine != null && engine.supportsGpu(backend);
-        Project.OpenCl.GpuRuntime.Health health = engine == null ? Project.OpenCl.GpuRuntime.Health.OFF : Accelerator.healthFor(backend, engine.openClKey());
-        Color color = !on ? Color.RED : health == Project.OpenCl.GpuRuntime.Health.READY ? Color.GREEN : health == Project.OpenCl.GpuRuntime.Health.PROBING ? new Color(0xF1C40F) : Color.RED;
+        Project.Gpu.GpuRuntime.Health health = engine == null ? Project.Gpu.GpuRuntime.Health.OFF : Accelerator.healthFor(backend, engine.openClKey());
+        Color color = !on ? Color.RED : health == Project.Gpu.GpuRuntime.Health.READY ? Color.GREEN : health == Project.Gpu.GpuRuntime.Health.PROBING ? new Color(0xF1C40F) : Color.RED;
         hud.drawDebug(bufferedImage, fpsText, "GPU: " + (on ? backend.label() : "OFF"), color);
     }
     //endregion

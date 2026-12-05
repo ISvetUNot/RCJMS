@@ -1,6 +1,5 @@
-package Project.OpenCl;
+package Project.Gpu;
 
-import Project.Gpu.*;
 import java.lang.foreign.*;
 
 import static java.lang.foreign.ValueLayout.*;
@@ -149,7 +148,7 @@ public final class GpuProgram implements AutoCloseable {
         if (directX != null) {
             if (args.length < 2) throw new IllegalArgumentException("a compute dispatch needs input buffers and an output buffer");
             ComputeDevice.Buffer[] inputs = new ComputeDevice.Buffer[args.length - 1];
-            for (int i = 0; i < args.length; i++) requireLive(args[i]);
+            for (Buffer arg : args) requireLive(arg);
             for (int i = 0; i < inputs.length; i++) inputs[i] = args[i].dx;
             Buffer output = args[args.length - 1];
             if (!output.dxOutput) {

@@ -1,4 +1,4 @@
-package Project.OpenCl;
+package Project.Gpu;
 
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
