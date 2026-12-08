@@ -283,13 +283,22 @@ StructuredBuffer<int> finishTex : register(t5);
 StructuredBuffer<int> floorTex : register(t6);
 StructuredBuffer<int> ceilTex : register(t7);
 StructuredBuffer<float> camX : register(t8);
-cbuffer DdaParams : register(b0) { int4 ipv[4]; float4 dpv[3]; int4 tile; };
+// Shader parameters: DirectX reads cbuffer b0, Vulkan (dxc -spirv) reads 128 bytes of push constants.
+#ifdef __spirv__
+struct RcjmsParams { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
+[[vk::push_constant]] RcjmsParams vkParams;
+#define ipv vkParams.ipv
+#define dpv vkParams.dpv
+#define rowTile vkParams.rowTile
+#else
+cbuffer DdaParams : register(b0) { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
+#endif
 #define IP(i) ipv[(i) >> 2][(i) & 3]
 #define DP(i) dpv[(i) >> 2][(i) & 3]
 RWStructuredBuffer<int> outBuf : register(u0);
 [numthreads(8,8,1)] void dda_render(uint3 id : SV_DispatchThreadID)
     {
-    int x = id.x, y = id.y + tile.x;
+    int x = id.x, y = id.y + rowTile.x;
         int W = IP(0), H = IP(1), quality = IP(2), floors = IP(3), tinted = IP(4);
         if (x >= W || y >= H) return;
 

@@ -22,12 +22,16 @@
 #define SKY_MOON_EL 0.25f
 #define SKY_MOON_RADIUS 0.085f
 
-cbuffer RtParams : register(b0)
-{
-    int4 ipv[4];
-    float4 dpv[3];
-    int4 tile;
-};
+// Shader parameters: DirectX reads cbuffer b0, Vulkan (dxc -spirv) reads 128 bytes of push constants.
+#ifdef __spirv__
+struct RcjmsParams { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
+[[vk::push_constant]] RcjmsParams vkParams;
+#define ipv vkParams.ipv
+#define dpv vkParams.dpv
+#define rowTile vkParams.rowTile
+#else
+cbuffer RtParams : register(b0) { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
+#endif
 #define IP(i) ipv[(i) >> 2][(i) & 3]
 #define DP(i) dpv[(i) >> 2][(i) & 3]
 
@@ -522,7 +526,7 @@ Shade shadeOneRT(Hit h, float lx, float ly, float lz, float pathBefore, int tint
 [numthreads(8, 8, 1)]
 void rt_render(uint3 id : SV_DispatchThreadID)
 {
-    int x = (int)id.x, y = (int)id.y + tile.x;
+    int x = (int)id.x, y = (int)id.y + rowTile.x;
     int W = IP(0), H = IP(1), steps = IP(2), depthMax = IP(3), floors = IP(4), tinted = IP(5);
     if (x >= W || y >= H) return;
 

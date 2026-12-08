@@ -213,11 +213,20 @@ StructuredBuffer<float> dp : register(t8);
 StructuredBuffer<float> apv : register(t9);
 StructuredBuffer<int> cells : register(t10);
 StructuredBuffer<int> lmeta : register(t11);
-cbuffer D3DParams : register(b0) { int4 ipv[4]; float4 dpv[3]; int4 tile; };
+// Shader parameters: DirectX reads cbuffer b0, Vulkan (dxc -spirv) reads 128 bytes of push constants.
+#ifdef __spirv__
+struct RcjmsParams { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
+[[vk::push_constant]] RcjmsParams vkParams;
+#define ipv vkParams.ipv
+#define dpv vkParams.dpv
+#define rowTile vkParams.rowTile
+#else
+cbuffer D3DParams : register(b0) { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
+#endif
 RWStructuredBuffer<int> outBuf : register(u0);
 [numthreads(8,8,1)] void r3d_render(uint3 id : SV_DispatchThreadID)
 {
-    int x = id.x, y = id.y + tile.x;
+    int x = id.x, y = id.y + rowTile.x;
     int W = ip[0], H = ip[1], tilesX = ip[2], sky = ip[3], apCount = ip[12];
     if (x >= W || y >= H) return;
 

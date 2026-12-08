@@ -512,7 +512,17 @@ StructuredBuffer<int> ceilTex : register(t9);
 StructuredBuffer<float> dp : register(t10);
 StructuredBuffer<int> ip : register(t11);
 RWStructuredBuffer<int> outBuf : register(u0);
-cbuffer D3DParams : register(b0) { int4 ipv[4]; float4 dpv[3]; int4 tile; };static int litM(WORLD, TEXARGS, Par p, TH h, float pathBefore, out LO lo) {
+// Shader parameters: DirectX reads cbuffer b0, Vulkan (dxc -spirv) reads 128 bytes of push constants.
+#ifdef __spirv__
+struct RcjmsParams { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
+[[vk::push_constant]] RcjmsParams vkParams;
+#define ipv vkParams.ipv
+#define dpv vkParams.dpv
+#define rowTile vkParams.rowTile
+#else
+cbuffer D3DParams : register(b0) { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
+#endif
+static int litM(WORLD, TEXARGS, Par p, TH h, float pathBefore, out LO lo) {
     float lx = -h.dirX, ly = -h.dirY, lz = -h.dirZ + 0.18f;
     float llen = sqrt(lx * lx + ly * ly + lz * lz);
     if (llen > 1e-9f) { lx /= llen; ly /= llen; lz /= llen; }
@@ -609,7 +619,7 @@ static int kindOfM(TH h) {
 
 [numthreads(8,8,1)] void mo_render(uint3 id : SV_DispatchThreadID) {
     Par p = makePar(dp, ip); p.columnPath = 0;
-    int x = id.x, y = id.y + tile.x;
+    int x = id.x, y = id.y + rowTile.x;
     if (x >= p.W || y >= p.H) return;
     int n = max(1, p.edgeGrid), count = n * n;
     int ww=ip[4],wh=ip[5],fw=ip[6],fh=ip[7],flw=ip[8],flh=ip[9],clw=ip[10],clh=ip[11];

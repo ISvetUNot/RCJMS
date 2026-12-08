@@ -529,10 +529,19 @@ StructuredBuffer<float> camX : register(t10);
 StructuredBuffer<float> dp : register(t11);
 StructuredBuffer<int> ip : register(t12);
 RWStructuredBuffer<int> outBuf : register(u0);
-cbuffer D3DParams : register(b0) { int4 ipv[4]; float4 dpv[3]; int4 tile; };
+// Shader parameters: DirectX reads cbuffer b0, Vulkan (dxc -spirv) reads 128 bytes of push constants.
+#ifdef __spirv__
+struct RcjmsParams { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
+[[vk::push_constant]] RcjmsParams vkParams;
+#define ipv vkParams.ipv
+#define dpv vkParams.dpv
+#define rowTile vkParams.rowTile
+#else
+cbuffer D3DParams : register(b0) { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
+#endif
 
 [numthreads(8,8,1)] void rm_render(uint3 id : SV_DispatchThreadID) {
-    int x = id.x, y0 = id.y + tile.x;
+    int x = id.x, y0 = id.y + rowTile.x;
     int W = ip[0], H = ip[1], floors = ip[2], tinted = ip[3];
     int ww = ip[4], wh = ip[5], fw = ip[6], fh = ip[7], flw = ip[8], flh = ip[9], clw = ip[10], clh = ip[11];
     int mode = ip[12], maxSteps = ip[13];
