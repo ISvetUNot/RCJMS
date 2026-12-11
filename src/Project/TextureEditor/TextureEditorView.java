@@ -3,6 +3,7 @@ import Project.MainMenu.MainMenuView;
 import Project.RCJMS;
 import Project.Helpers.*;
 import Project.StyleUI.*;
+import Project.TextureCreator.*;
 
 import javax.imageio.ImageIO;
 import javax.swing.*;
@@ -38,7 +39,7 @@ public class TextureEditorView extends JPanel {
     private static final int SAVED_EMPTY_COLOR = 0xFFFFFF;
     //endregion
     //region File Format
-    static final int TEXTURE_FILE_MAGIC = 0x52435458;
+    public static final int TEXTURE_FILE_MAGIC = 0x52435458;
     //RCTX Extension Token
     private static final int TEXTURE_FORMAT_VERSION = 2;
     private static final int RCTX_PIXEL_RGB888 = 0, RCTX_PIXEL_PALETTE8 = 1, RCTX_FLAG_DEFLATE = 1;
@@ -49,6 +50,12 @@ public class TextureEditorView extends JPanel {
     private final int[][][] textures = {{{ORIGINAL_WALL_COLOR}}, {{ORIGINAL_FLOOR_COLOR}}, {{ORIGINAL_CEILING_COLOR}}, {{ORIGINAL_FINISH_COLOR}}};
     private final TextureAnimation[] animations = new TextureAnimation[4];
     private final TextureAnimation[] animationsOnDisk = new TextureAnimation[4];
+    private record ProceduralTexture(TexDoc doc, TextureAnimation preview) { }
+    private final ProceduralTexture[] procedural = new ProceduralTexture[4];
+    private final TexDoc[] proceduralOnDisk = new TexDoc[4];
+    private boolean[] decalFlags = TextureFx.loadDecals();
+    private ProceduralTexture proc(int m) { ProceduralTexture p = procedural[m]; return p != null && animations[m] == p.preview() ? p : null; }
+    private String readOnlyKey(int m) { return proc(m) != null ? "te.proc_readonly" : "te.animated_readonly"; }
     private final int[] shownFrame = new int[4];
     private final long animationStartNanos = System.nanoTime();
     private javax.swing.Timer animationTimer;
@@ -85,6 +92,8 @@ public class TextureEditorView extends JPanel {
     //endregion
     //region UI Components
     private final Style currentStyle = loadTheme();
+    private final ToolButton decalButton = new ToolButton(currentStyle, ToolButton.Layout.ROW, Glyph.DECAL, "te.decals").tip("te.decals_tip", null).toggle().size(100, 34);
+    private final ToolButton advancedButton = new ToolButton(currentStyle, ToolButton.Layout.ROW, Glyph.NODES, "te.advanced").tip("te.advanced_tip", null).size(100, 34);
     private final TextureCanvas canvas = new TextureCanvas();
     private final ColorPicker colorPicker = new ColorPicker(currentStyle, RIGHT_WIDTH - 32, 96);
     private final HintBar hintBar = new HintBar();
@@ -108,7 +117,8 @@ public class TextureEditorView extends JPanel {
     //endregion
 
     //region Constructors
-    public TextureEditorView() throws IOException {
+    public TextureEditorView() throws IOException { this(TextureMode.WALLS); }
+    public TextureEditorView(TextureMode startMode) throws IOException {
         layerPanel = new LayerPanel(currentStyle, new LayerHost());
         setLayout(new BorderLayout(10, 8));
         setBorder(new EmptyBorder(10, 10, 8, 10));
@@ -123,7 +133,7 @@ public class TextureEditorView extends JPanel {
         loadTexturesFromTmp();
         colorPicker.setColor(ORIGINAL_WALL_COLOR, true);
         selectTool(Tool.BRUSH);
-        showMode(TextureMode.WALLS);
+        showMode(startMode);
     }
     @Override public void addNotify() { super.addNotify(); animationTimer.start(); }
     @Override public void removeNotify() { animationTimer.stop(); super.removeNotify(); }
@@ -137,8 +147,16 @@ public class TextureEditorView extends JPanel {
         writeMode(AppPaths.FLOOR_TEXTURE_FILE, 1);
         writeMode(AppPaths.CEILING_TEXTURE_FILE, 2);
         writeMode(AppPaths.FINISH_TEXTURE_FILE, 3);
+        TextureFx.saveDecals(decalFlags);
     }
     private void writeMode(Path file, int m) throws IOException {
+        ProceduralTexture node = proc(m);
+        if (node != null) {
+            if (proceduralOnDisk[m] != node.doc() || !TexFile.isProgramFile(file)) { TexFile.write(file, node.doc()); proceduralOnDisk[m] = node.doc(); }
+            animationsOnDisk[m] = null;
+            return;
+        }
+        proceduralOnDisk[m] = null;
         TextureAnimation animation = animations[m];
         if (animation == null && !layers[m].isEmpty()) { TextureLayers.write(file, textures[m], layers[m]); animationsOnDisk[m] = null; return; }
         if (animation == null) { writeTexture(file, textures[m]); animationsOnDisk[m] = null; return; }
@@ -160,6 +178,21 @@ public class TextureEditorView extends JPanel {
                 shownFrame[i] = 0;
                 continue;
             }
+            if (TexFile.isProgramFile(files[i])) {
+                TexDoc doc = TexFile.read(files[i]);
+                TextureAnimation preview = TexFile.bakePreview(doc);
+                int[][] firstFrame = preview.frame(0).toMatrix();
+                if (!isValidTexture(firstFrame)) continue;
+                textures[i] = firstFrame;
+                layers[i] = List.of();
+                activeLayer[i] = -1;
+                animations[i] = preview;
+                animationsOnDisk[i] = null;
+                procedural[i] = new ProceduralTexture(doc, preview);
+                proceduralOnDisk[i] = doc;
+                shownFrame[i] = 0;
+                continue;
+            }
             TextureAnimation file = TextureAnimation.read(files[i], MAX_TEXTURE_SIZE, maxHeight);
             int[][] loaded = file.frame(0).toMatrix();
             if (!isValidTexture(loaded)) continue;
@@ -171,6 +204,7 @@ public class TextureEditorView extends JPanel {
             animationsOnDisk[i] = animations[i];
             shownFrame[i] = 0;
         }
+        decalFlags = TextureFx.loadDecals();
         Arrays.fill(imageDirty, true);
         undoHistory.clear();
         redoHistory.clear();
@@ -191,6 +225,7 @@ public class TextureEditorView extends JPanel {
             int version = in.readUnsignedByte();
             if (version == TextureAnimation.VERSION) return TextureAnimation.readFirstFrame(file, maxWidth, maxHeight);
             if (version == TextureLayers.VERSION) return TextureLayers.readFlattened(file, maxWidth, maxHeight);
+            if (version == TexFile.VERSION) return TexFile.bakeStill(file, 0);
             if (version != TEXTURE_FORMAT_VERSION) throw new IOException("Unsupported RCTX version " + version + ": " + file);
             return readStillBody(in, file, maxWidth, maxHeight);
         }
@@ -385,7 +420,7 @@ public class TextureEditorView extends JPanel {
     //region Texture Size
     private void setTextureSize(int newWidth, int newHeight) {
         int m = mode.ordinal();
-        if (animations[m] != null) { hintBar.flash(Tone.WARN, L("te.animated_readonly")); refreshAll(); return; }
+        if (animations[m] != null) { hintBar.flash(Tone.WARN, L(readOnlyKey(m))); refreshAll(); return; }
         newWidth = Math.clamp(newWidth, MIN_TEXTURE_SIZE, MAX_TEXTURE_SIZE);
         newHeight = Math.clamp(newHeight, MIN_TEXTURE_SIZE, maxHeightForMode(mode));
         int[][] old = textures[m];
@@ -681,6 +716,18 @@ public class TextureEditorView extends JPanel {
         size.put(maxText, 4);
         column.put(size, 8);
 
+        Card effects = new Card("te.effects");
+        decalButton.onClick(() -> {
+            decalFlags[mode.ordinal()] = decalButton.isSelected();
+            dirty = true;
+            hintBar.flash(Tone.OK, L(decalFlags[mode.ordinal()] ? "te.decals_on" : "te.decals_off"));
+            refreshAll();
+        });
+        advancedButton.onClick(this::openAdvanced);
+        effects.put(decalButton, 0);
+        effects.put(advancedButton, 6);
+        column.put(effects, 8);
+
         Card previewCard = new Card("te.preview");
         previewCard.put(preview, 0);
         column.put(previewCard, 8);
@@ -756,7 +803,8 @@ public class TextureEditorView extends JPanel {
     }
     private void updateHint() {
         int[][] t = textures[mode.ordinal()];
-        if (animations[mode.ordinal()] != null) hintBar.setHint(fmt("te.hint_animated", animations[mode.ordinal()].frameCount()));
+        if (proc(mode.ordinal()) != null) hintBar.setHint(L("te.hint_procedural"));
+        else if (animations[mode.ordinal()] != null) hintBar.setHint(fmt("te.hint_animated", animations[mode.ordinal()].frameCount()));
         else if (t.length * t[0].length == 1) hintBar.setHint(L("te.hint_flat"));
         else hintBar.setHint(L(switch (currentTool) { case BRUSH -> "te.hint_brush"; case ERASER -> "te.hint_eraser"; case FILL -> "te.hint_fill"; case PICK -> "te.hint_pick"; case MOVE -> "te.hint_move"; case ROTATE -> "te.hint_rotate"; case SCALE -> "te.hint_scale"; case RECT -> "te.hint_rect"; }));
     }
@@ -777,6 +825,7 @@ public class TextureEditorView extends JPanel {
         maxText.setRaw(fmt("te.max_size", MAX_TEXTURE_SIZE, maxHeightForMode(mode)));
         for (int i = 0; i < tabs.length; i++) tabs[i].setSelected(i == mode.ordinal());
         for (int i = 0; i < presetButtons.length; i++) presetButtons[i].setSelected(t[0].length == PRESETS[i] && t.length == PRESETS[i]);
+        decalButton.setSelected(decalFlags[mode.ordinal()]);
         undoButton.setEnabled(!undoHistory.isEmpty());
         redoButton.setEnabled(!redoHistory.isEmpty());
         dirtyText.setRaw(dirty ? "● " + L("common.unsaved") : "");
@@ -837,6 +886,17 @@ public class TextureEditorView extends JPanel {
         replaceLayer(m, a, LayerGizmo.nudge(layers[m].get(a), dx * step, dy * step));
         markChanged();
         return true;
+    }
+    private void bakeActiveLayer(int m) {
+        int a = activeLayer[m];
+        if (a < 0 || a >= layers[m].size()) return;
+        SpriteLayer layer = layers[m].get(a);
+        SpriteLayer baked = layer.baked(textures[m][0].length, textures[m].length);
+        if (baked == layer) return;
+        pushUndo(snapshotOf(m));
+        replaceLayer(m, a, baked);
+        markChanged();
+        if (!layer.isPlain()) hintBar.flash(Tone.INFO, L("te.layer_baked"));
     }
     private String nextLayerName(int m) {
         for (int n = layers[m].size() + 1; ; n++) {
@@ -1126,7 +1186,7 @@ public class TextureEditorView extends JPanel {
         Path file = slotFile(m, slot);
         if (!Files.isRegularFile(file)) return null;
         try {
-            int[][] saved = readTexture(file, MAX_TEXTURE_SIZE, maxHeightForMode(TextureMode.values()[m]));
+            int[][] saved = TexFile.isProgramFile(file) ? TexFile.bakeStill(file, 64).toMatrix() : readTexture(file, MAX_TEXTURE_SIZE, maxHeightForMode(TextureMode.values()[m]));
             if (!isValidTexture(saved)) return null;
             int step = Math.max(1, (Math.max(saved[0].length, saved.length) + 63) / 64);
             BufferedImage thumbnail = new BufferedImage(Math.max(1, saved[0].length / step), Math.max(1, saved.length / step), BufferedImage.TYPE_INT_RGB);
@@ -1152,7 +1212,8 @@ public class TextureEditorView extends JPanel {
     private void saveToSlot(int m, int slot) {
         try {
             Files.createDirectories(AppPaths.TEXTURE_SLOTS_DIR);
-            if (animations[m] != null) animations[m].write(slotFile(m, slot));
+            if (proc(m) != null) TexFile.write(slotFile(m, slot), proc(m).doc());
+            else if (animations[m] != null) animations[m].write(slotFile(m, slot));
             else if (!layers[m].isEmpty()) TextureLayers.write(slotFile(m, slot), textures[m], layers[m]);
             else writeTexture(slotFile(m, slot), textures[m]);
             refreshSlots();
@@ -1164,6 +1225,25 @@ public class TextureEditorView extends JPanel {
         try {
             int maxHeight = maxHeightForMode(TextureMode.values()[m]);
             Path slotPath = slotFile(m, slot);
+            if (TexFile.isProgramFile(slotPath)) {
+                TexDoc doc = TexFile.read(slotPath);
+                TextureAnimation preview = TexFile.bakePreview(doc);
+                int[][] first = preview.frame(0).toMatrix();
+                if (!isValidTexture(first)) throw new IOException(L("slot.invalid"));
+                pushUndo(snapshotOf(m));
+                layers[m] = List.of();
+                activeLayer[m] = -1;
+                animations[m] = preview;
+                procedural[m] = new ProceduralTexture(doc, preview);
+                shownFrame[m] = 0;
+                textures[m] = first;
+                imageDirty[m] = true;
+                dirty = true;
+                canvas.setGrid(first[0].length, first.length);
+                refreshAll();
+                hintBar.flash(Tone.OK, fmt("slot.loaded", slot + 1));
+                return;
+            }
             TextureLayers.Layered layered = TextureLayers.isLayeredFile(slotPath) ? TextureLayers.read(slotPath, MAX_TEXTURE_SIZE, maxHeight) : null;
             TextureAnimation file = layered != null ? null : TextureAnimation.read(slotPath, MAX_TEXTURE_SIZE, maxHeight);
             int[][] saved = layered != null ? layered.base() : file.frame(0).toMatrix();
@@ -1214,6 +1294,16 @@ public class TextureEditorView extends JPanel {
         }
         RCJMS.instance.changeView(RCJMS.instance.mainMenuView = new MainMenuView(), "main_menu");
     }
+    private void openAdvanced() {
+        if (dirty) {
+            int answer = ask(this, currentStyle, "common.unsaved_title", L("te.unsaved_msg"), 0, "common.save_and_leave", "common.leave_without_saving", "common.keep_editing");
+            if (answer == 0) { if (!saveWithDialog()) return; }
+            else if (answer != 1) return;
+        }
+        TextureMode target = mode;
+        try { RCJMS.instance.changeView(new TextureCreatorView(target), "texture_nodes"); }
+        catch (IOException exception) { inform(this, currentStyle, "common.save_error", exception.getMessage()); }
+    }
     private void showHelp() { inform(this, currentStyle, "help", L("te.help_text")); }
     //region Keyboard
     private void setupKeyBinds() {
@@ -1258,9 +1348,9 @@ public class TextureEditorView extends JPanel {
     private final class WeightBar extends JComponent {
         WeightBar() { setToolTipText(L("te.weight_tip")); }
 
-        private long weight(int m) { return animations[m] != null ? animations[m].weightBytes() : (long) textures[m].length * textures[m][0].length * 4L; }
+        private long weight(int m) { return proc(m) != null ? TexIO.toJson(proc(m).doc()).length() : animations[m] != null ? animations[m].weightBytes() : (long) textures[m].length * textures[m][0].length * 4L; }
         private String label(int m) {
-            String frames = animations[m] != null ? " · " + animations[m].frameCount() + " " + L("te.frames_short") : "";
+            String frames = proc(m) != null ? " · " + L("te.nodes_short") : animations[m] != null ? " · " + animations[m].frameCount() + " " + L("te.frames_short") : "";
             String layerCount = layers[m].isEmpty() ? "" : " · " + layers[m].size() + " " + L("te.layers_short");
             return L(MODE_KEYS[m]) + " " + GifImportDialog.formatBytes(weight(m)) + frames + layerCount;
         }
@@ -1390,7 +1480,7 @@ public class TextureEditorView extends JPanel {
             if (isLayerTool(currentTool) && animations[m] == null) { paintGizmo(g2d, m); return; }
             if (hoverX < 0) return;
             boolean onLayer = activeLayer[m] >= 0;   // a layer has its own pixel grid (it may be rotated or scaled), so only the cell under the pointer is outlined
-            int size = onLayer ? 1 : currentTool == Tool.BRUSH ? brushSize : currentTool == Tool.ERASER ? eraserSize : 1;
+            int size = currentTool == Tool.BRUSH ? brushSize : currentTool == Tool.ERASER ? eraserSize : 1;
             Color fill = currentTool == Tool.ERASER ? new Color(255, 255, 255, 150) : alpha(new Color(colorPicker.getColor()), 190);
             double radius = (size - 1) / 2.0, radiusSq = radius * radius + 0.0001;
             for (int y = Math.max(0, (int) Math.floor(hoverY - radius)); y <= Math.min(rows - 1, (int) Math.ceil(hoverY + radius)); y++)
@@ -1398,7 +1488,7 @@ public class TextureEditorView extends JPanel {
                     double dx = x - hoverX, dy = y - hoverY;
                     if (dx * dx + dy * dy > radiusSq) continue;
                     int rx = px(x), ry = py(y), rw = Math.max(1, px(x + 1) - rx), rh = Math.max(1, py(y + 1) - ry);
-                    if (!onLayer && (currentTool == Tool.BRUSH || currentTool == Tool.ERASER)) { g2d.setColor(fill); g2d.fillRect(rx, ry, rw, rh); }
+                    if (currentTool == Tool.BRUSH || currentTool == Tool.ERASER) { g2d.setColor(fill); g2d.fillRect(rx, ry, rw, rh); }
                     g2d.setColor(new Color(255, 255, 255, 230));
                     g2d.drawRect(rx, ry, rw - 1, rh - 1);
                     g2d.setColor(new Color(0, 0, 0, 160));
@@ -1444,7 +1534,7 @@ public class TextureEditorView extends JPanel {
 
         private void gizmoPressed(MouseEvent mouseEvent) {
             int m = mode.ordinal();
-            if (animations[m] != null) { hintBar.flash(Tone.WARN, L("te.animated_readonly")); return; }
+            if (animations[m] != null) { hintBar.flash(Tone.WARN, L(readOnlyKey(m))); return; }
             double tx = texX(mouseEvent), ty = texY(mouseEvent);
             SpriteLayer layer = activeSprite(m);
             String part = layer == null ? null : LayerGizmo.hit(gizmoKind(currentTool), layer, tx, ty, cell);
@@ -1465,6 +1555,7 @@ public class TextureEditorView extends JPanel {
             SpriteLayer now = activeSprite(m);
             if (now == null) return;
             SpriteLayer next = LayerGizmo.drag(gesture, texX(mouseEvent), texY(mouseEvent), cell, mouseEvent.isShiftDown());
+            if (!mouseEvent.isAltDown()) next = LayerGizmo.snap(gesture.kind(), next);
             if (next.x() == now.x() && next.y() == now.y() && next.rotation() == now.rotation() && next.scaleX() == now.scaleX() && next.scaleY() == now.scaleY()) return;
             if (!gesturePushed) { pushUndo(gestureSnapshot); gesturePushed = true; }
             replaceLayer(m, activeLayer[m], next);
@@ -1483,8 +1574,9 @@ public class TextureEditorView extends JPanel {
             int m = mode.ordinal();
             if (mouseEvent.isAltDown() && !right) { pickColor(x, y); return; }
             Tool tool = right ? Tool.ERASER : currentTool;
-            if (animations[m] != null && tool != Tool.PICK) { hintBar.flash(Tone.WARN, L("te.animated_readonly")); return; }
+            if (animations[m] != null && tool != Tool.PICK) { hintBar.flash(Tone.WARN, L(readOnlyKey(m))); return; }
             boolean onLayer = activeLayer[m] >= 0 && tool != Tool.PICK;
+            if (onLayer && (tool == Tool.BRUSH || tool == Tool.ERASER || tool == Tool.FILL)) bakeActiveLayer(m);
             Point at = onLayer ? layerPoint(m, mouseEvent) : null;
             if (onLayer && at == null) return;
             switch (tool) {

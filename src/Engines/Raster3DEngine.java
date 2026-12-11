@@ -48,7 +48,8 @@ public final class Raster3DEngine implements RenderEngine {
     //endregion
     //region Projected Triangle Buffer
     private static final int SX = 0, SY = 3, IZ = 6, SZ = 9, TZ = 12, INV = 15, MIN_X = 16, MAX_X = 17, MIN_Y = 18, MAX_Y = 19,
-            TEX = 20, WALL_FLAG = 21, SHADE = 22, TINT = 23, APER = 24, LAYER = 25, STRIDE = 26;
+            TEX = 20, WALL_FLAG = 21, SHADE = 22, TINT = 23, APER = 24, LAYER = 25,
+            CELL_X = 26, CELL_Y = 27, CELL_LAYER = 28, DECAL_SURFACE = 29, STRIDE = 30;
     private static double[] projected = new double[STRIDE * 256];
     private static int projectedCount;
     private static double[] depth = new double[0];
@@ -109,7 +110,7 @@ public final class Raster3DEngine implements RenderEngine {
         Mesh[] meshes = cachedMeshes;
         if (meshes != null && cachedSky == renderFrame.skyCeiling && sameLayers(cachedLayers, layers)) return meshes;
         meshes = new Mesh[layers.length];
-        for (int l = 0; l < layers.length; l++) meshes[l] = build(layers[l], renderFrame.skyCeiling);
+        for (int l = 0; l < layers.length; l++) meshes[l] = build(layers[l], renderFrame.skyCeiling, l);
         cachedMeshes = meshes;
         cachedLayers = layers;
         cachedSky = renderFrame.skyCeiling;
@@ -419,6 +420,10 @@ public final class Raster3DEngine implements RenderEngine {
         projected[o + TINT] = tri.tint();
         projected[o + APER] = aper;
         projected[o + LAYER] = layer;
+        projected[o + CELL_X] = tri.cellX();
+        projected[o + CELL_Y] = tri.cellY();
+        projected[o + CELL_LAYER] = tri.mapLayer();
+        projected[o + DECAL_SURFACE] = tri.decalSurface();
         projectedCount++;
     }
     private static final class Scratch {
@@ -429,41 +434,42 @@ public final class Raster3DEngine implements RenderEngine {
     //endregion
 
     //region Mesh Building
-    private record Tri(double[] v, int tex, boolean wall, double shade, int tint) { }
+    private record Tri(double[] v, int tex, boolean wall, double shade, int tint, int cellX, int cellY, int mapLayer, int decalSurface) { }
     private static final class Mesh { final List<Tri> tris = new ArrayList<>(); }
     private static boolean solid(int type) { return type == 1 || type == 2; }
-    private static Mesh build(int[][] map, boolean sky) {
+    private static Mesh build(int[][] map, boolean sky, int layer) {
         Mesh mesh = new Mesh();
         for (int y = 0; y < map.length; y++) {
             for (int x = 0; x < map[y].length; x++) {
                 int type = map[y][x];
-                if (!sky) quad(mesh, x, y, 1.0, CEILING, 0);
+                if (!sky) quad(mesh, x, y, 1.0, CEILING, 0, layer);
                 if (solid(type)) {
                     double top = type == 2 ? 0.5 : 1.0;
-                    if (type == 2) quad(mesh, x, y, top, FLOOR, 0);
-                    addWalls(mesh, map, x, y, top, type == 2 ? FINISH : WALL);
+                    if (type == 2) quad(mesh, x, y, top, FLOOR, 0, layer);
+                    addWalls(mesh, map, x, y, top, type == 2 ? FINISH : WALL, layer);
                     continue;
                 }
                 int tint = type == 3 ? 0x3399FF : type == 4 ? 0xFFAA33 : 0;
-                quad(mesh, x, y, 0.0, FLOOR, tint);
+                quad(mesh, x, y, 0.0, FLOOR, tint, layer);
             }
         }
         return mesh;
     }
-    private static void quad(Mesh mesh, int x, int y, double z, int tex, int tint) {
+    private static void quad(Mesh mesh, int x, int y, double z, int tex, int tint, int layer) {
         double[] a = vertex(x, y, z, x, y), b = vertex(x + 1, y, z, x + 1, y);
         double[] c = vertex(x + 1, y + 1, z, x + 1, y + 1), d = vertex(x, y + 1, z, x, y + 1);
-        addTri(mesh, a, b, c, tex, false, 1.0, tint);
-        addTri(mesh, a, c, d, tex, false, 1.0, tint);
+        addTri(mesh, a, b, c, tex, false, 1.0, tint, x, y, layer, tex == CEILING ? DecalSystem.CEILING : DecalSystem.FLOOR);
+        addTri(mesh, a, c, d, tex, false, 1.0, tint, x, y, layer, tex == CEILING ? DecalSystem.CEILING : DecalSystem.FLOOR);
     }
-    private static void addWalls(Mesh mesh, int[][] map, int x, int y, double top, int tex) {
-        if (openAt(map, x - 1, y)) wallFace(mesh, x, y, top, tex, 0, 1.0);
-        if (openAt(map, x + 1, y)) wallFace(mesh, x + 1, y, top, tex, 0, 1.0);
-        if (openAt(map, x, y - 1)) wallFace(mesh, x, y, top, tex, 1, SIDE_SHADE_Y);
-        if (openAt(map, x, y + 1)) wallFace(mesh, x, y + 1, top, tex, 1, SIDE_SHADE_Y);
+    private static void addWalls(Mesh mesh, int[][] map, int x, int y, double top, int tex, int layer) {
+        int decalSurface = tex == FINISH ? DecalSystem.FINISH : DecalSystem.WALLS;
+        if (openAt(map, x - 1, y)) wallFace(mesh, x, y, top, tex, 0, 1.0, x, y, layer, decalSurface);
+        if (openAt(map, x + 1, y)) wallFace(mesh, x + 1, y, top, tex, 0, 1.0, x, y, layer, decalSurface);
+        if (openAt(map, x, y - 1)) wallFace(mesh, x, y, top, tex, 1, SIDE_SHADE_Y, x, y, layer, decalSurface);
+        if (openAt(map, x, y + 1)) wallFace(mesh, x, y + 1, top, tex, 1, SIDE_SHADE_Y, x, y, layer, decalSurface);
     }
     private static boolean openAt(int[][] map, int x, int y) { return y >= 0 && y < map.length && x >= 0 && x < map[y].length && !solid(map[y][x]); }
-    private static void wallFace(Mesh mesh, int px, int py, double top, int tex, int axis, double shade) {
+    private static void wallFace(Mesh mesh, int px, int py, double top, int tex, int axis, double shade, int cellX, int cellY, int layer, int decalSurface) {
         double[] a, b, c, d;
         if (axis == 0) {
             a = vertex(px, py, 0, py, 0);
@@ -476,18 +482,19 @@ public final class Raster3DEngine implements RenderEngine {
             c = vertex(px + 1, py, top, px + 1, 1);
             d = vertex(px, py, top, px, 1);
         }
-        addTri(mesh, a, b, c, tex, true, shade, 0);
-        addTri(mesh, a, c, d, tex, true, shade, 0);
+        addTri(mesh, a, b, c, tex, true, shade, 0, cellX, cellY, layer, decalSurface);
+        addTri(mesh, a, c, d, tex, true, shade, 0, cellX, cellY, layer, decalSurface);
     }
     private static double[] vertex(double x, double y, double z, double s, double t) {
         return new double[]{x, y, z, s, t};
     }
-    private static void addTri(Mesh mesh, double[] a, double[] b, double[] c, int tex, boolean wall, double shade, int tint) {
+    private static void addTri(Mesh mesh, double[] a, double[] b, double[] c, int tex, boolean wall, double shade, int tint,
+                               int cellX, int cellY, int layer, int decalSurface) {
         double[] v = new double[15];
         System.arraycopy(a, 0, v, 0, 5);
         System.arraycopy(b, 0, v, 5, 5);
         System.arraycopy(c, 0, v, 10, 5);
-        mesh.tris.add(new Tri(v, tex, wall, shade, tint));
+        mesh.tris.add(new Tri(v, tex, wall, shade, tint, cellX, cellY, layer, decalSurface));
     }
     //endregion
 
@@ -502,6 +509,7 @@ public final class Raster3DEngine implements RenderEngine {
         final boolean hyp;
         final double curvature;
         final int[][][] layers;
+        final DecalFrame decals;
         final Aperture[] aps;
         final int[][] pix = new int[4][];
         final int[] tw = new int[4], th = new int[4];
@@ -527,6 +535,7 @@ public final class Raster3DEngine implements RenderEngine {
             u = new double[]{-sinP * cosA, -sinP * sinA, cosP};
             eye = new double[]{renderFrame.playerX, renderFrame.playerY, renderFrame.cameraHeight};
             this.layers = layers;
+            this.decals = renderFrame.decalFrame;
             torch = placeTorch(layers[0], eye, sinA, cosA);
             this.hyp = renderFrame.geometry == MazeGenerator.GeometryMode.WRONG;
             this.curvature = Math.max(renderFrame.curvature, 1e-4);
@@ -644,6 +653,11 @@ public final class Raster3DEngine implements RenderEngine {
                 double tt = (w0 * tz0 + w1 * tz1 + w2 * tz2) * z;
                 int color = sample(target, tex, wall, s, tt);
                 if (tint != 0) color = tint(color, tint);
+                int mapLayer = (int) projected[o + CELL_LAYER];
+                if (mapLayer >= 0 && mapLayer < target.layers.length) {
+                    color = target.decals.apply(color, target.layers[mapLayer], (int) projected[o + CELL_X], (int) projected[o + CELL_Y],
+                            (int) projected[o + DECAL_SURFACE], s, wall ? 1.0 - tt : tt);
+                }
                 target.out[idx] = shadePixel(target, px, py, z, ta, color, shade);
             }
         }
@@ -715,14 +729,15 @@ public final class Raster3DEngine implements RenderEngine {
     //region GPU Rendering
     static final class Gpu {
         static final int TILE = 16;
-        static final int DP_COUNT = 19, IP_COUNT = 14;
+        static final int DP_COUNT = 19, IP_COUNT = 15;
         private static final int[] NO_PIXELS = new int[1];
         private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
         private final GpuBackend backend;
         private GpuProgram program;
-        private GpuProgram.Buffer tris, tileStart, tileList, ip, dp, apv, cells, lmeta, out;
+        private GpuProgram.Buffer tris, tileStart, tileList, ip, dp, apv, cells, lmeta, out, decalSlots, decalAtlas;
         private final GpuProgram.Buffer[] tex = new GpuProgram.Buffer[4];
         private final int[][] texSrc = new int[4][];
+        private int[] decalSlotsSrc, decalAtlasSrc;
 
         private Gpu(GpuBackend backend) {
             this.backend = backend;
@@ -744,7 +759,7 @@ public final class Raster3DEngine implements RenderEngine {
                     target.w, target.h, bins.tilesX, target.sky ? 1 : 0,
                     target.tw[WALL], target.th[WALL], target.tw[FINISH], target.th[FINISH],
                     target.tw[FLOOR], target.th[FLOOR], target.tw[CEILING], target.th[CEILING],
-                    target.aps.length, target.layers.length
+                    target.aps.length, target.layers.length, target.decals.atlasSlotCount()
             };
         }
         static double[] dpValues(Target target) {
@@ -830,6 +845,13 @@ public final class Raster3DEngine implements RenderEngine {
             apv = ensure(apv, 4L * Math.max(1, target.aps.length) * AP_STRIDE);
             cells = ensure(cells, 4L * cellFlat.length);
             lmeta = ensure(lmeta, 4L * meta.length);
+            int[] slots = target.decals.surfaceSlots(), atlas = target.decals.atlas();
+            GpuProgram.Buffer beforeDecals = decalSlots;
+            decalSlots = ensure(decalSlots, 4L * slots.length);
+            if (decalSlots != beforeDecals || slots != decalSlotsSrc) { decalSlotsSrc = slots; if (slots.length > 0) program.write(decalSlots, slots, slots.length); }
+            beforeDecals = decalAtlas;
+            decalAtlas = ensure(decalAtlas, 4L * atlas.length);
+            if (decalAtlas != beforeDecals || atlas != decalAtlasSrc) { decalAtlasSrc = atlas; if (atlas.length > 0) program.write(decalAtlas, atlas, atlas.length); }
             out = ensure(out, 4L * w * h);
 
             double[] tri = Arrays.copyOf(projected, count * STRIDE);
@@ -851,7 +873,7 @@ public final class Raster3DEngine implements RenderEngine {
                 if (tex[i] != before || px != texSrc[i]) { texSrc[i] = px; program.write(tex[i], px, px.length); }
             }
 
-            program.run(w, h, tris, tileStart, tileList, tex[0], tex[1], tex[2], tex[3], ip, dp, apv, cells, lmeta, out);
+            program.run(w, h, tris, tileStart, tileList, tex[0], tex[1], tex[2], tex[3], decalSlots, decalAtlas, ip, dp, apv, cells, lmeta, out);
             program.read(out, renderFrame.renderPixels, w * h);
         }
         private GpuProgram.Buffer ensure(GpuProgram.Buffer current, long bytes) {

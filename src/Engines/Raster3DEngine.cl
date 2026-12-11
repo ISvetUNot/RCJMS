@@ -1,5 +1,5 @@
 #define R3D_TILE 16
-#define R3D_STRIDE 26
+#define R3D_STRIDE 30
 #define R3D_AP_STRIDE 12
 #define R3D_MAX_AP 32
 #define R3D_MAX_DEPTH 3
@@ -33,6 +33,22 @@ static int r3dSample(__global const int* tex, int tw, int th, float s, float t, 
     int x = min((int)(fs * (float)tw), tw - 1);
     int y = wall ? min((int)((1.0f - ft) * (float)th), th - 1) : min((int)(ft * (float)th), th - 1);
     return tex[y * tw + x];
+}
+static int r3dDecal(int color, __global const int* slots, __global const int* atlas, int atlasCount,
+                    __global const int* lmeta, int layer, int cellX, int cellY, int surface, float u, float v) {
+    if (atlasCount <= 0) return color;
+    int w = lmeta[layer * 3 + 1], h = lmeta[layer * 3 + 2];
+    if (cellX < 0 || cellY < 0 || cellX >= w || cellY >= h || surface < 0 || surface >= 4) return color;
+    int decal = slots[(lmeta[layer * 3] + cellY * w + cellX) * 4 + surface];
+    if (decal < 0 || decal >= atlasCount) return color;
+    int x = clamp((int)((u - floor(u)) * 128.0f), 0, 127);
+    int y = clamp((int)((v - floor(v)) * 128.0f), 0, 127);
+    int overlay = atlas[decal * 16384 + y * 128 + x], alpha = (overlay >> 24) & 255;
+    if (alpha == 0) return color;
+    int r = ((color >> 16) & 255) + ((((overlay >> 16) & 255) - ((color >> 16) & 255)) * alpha) / 255;
+    int g = ((color >> 8) & 255) + ((((overlay >> 8) & 255) - ((color >> 8) & 255)) * alpha) / 255;
+    int b = (color & 255) + (((overlay & 255) - (color & 255)) * alpha) / 255;
+    return (r << 16) | (g << 8) | b;
 }
 
 static int r3dLight(int color, float shade, float torch, float z) {
@@ -131,6 +147,7 @@ static int r3dThroughChain(__global const float* apv, int ta, __global const int
 
 __kernel void r3d_render(__global const float* tris, __global const int* tileStart, __global const int* tileList,
                          __global const int* wallTex, __global const int* finishTex, __global const int* floorTex, __global const int* ceilTex,
+                         __global const int* decalSlots, __global const int* decalAtlas,
                          __global const int* ip, __global const float* dp, __global const float* apv,
                          __global const int* cells, __global const int* lmeta, __global int* out)
 {
@@ -224,6 +241,8 @@ __kernel void r3d_render(__global const float* tris, __global const int* tileSta
     else if (slot == 2) color = r3dSample(floorTex, ip[8], ip[9], bestS, bestT, wall, R3D_FLOOR_BASE);
     else color = r3dSample(ceilTex, ip[10], ip[11], bestS, bestT, wall, R3D_CEIL_BASE);
     if (tint != 0) color = r3dTint(color, tint, 0.45f);
+    color = r3dDecal(color, decalSlots, decalAtlas, ip[14], lmeta, (int)tris[o + 28], (int)tris[o + 26],
+                     (int)tris[o + 27], (int)tris[o + 29], bestS, wall ? 1.0f - bestT : bestT);
 
     float z = 1.0f / best;
     float flat = hyp ? r3dUnwarp(z, curv) : z;

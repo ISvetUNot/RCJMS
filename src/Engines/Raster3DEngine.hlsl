@@ -71,7 +71,7 @@ static int skyDirGpu(float dx, float dy, float dz, float time) {
     return skyColorGpu(atan2(dy, dx), atan2(dz, sqrt(dx * dx + dy * dy)), time);
 }
 #define R3D_TILE 16
-#define R3D_STRIDE 26
+#define R3D_STRIDE 30
 #define R3D_AP_STRIDE 12
 #define R3D_MAX_AP 32
 #define R3D_MAX_DEPTH 3
@@ -105,6 +105,22 @@ static int r3dSample(StructuredBuffer<int>  tex, int tw, int th, float s, float 
     int x = min((int)(fs * (float)tw), tw - 1);
     int y = wall ? min((int)((1.0f - ft) * (float)th), th - 1) : min((int)(ft * (float)th), th - 1);
     return tex[y * tw + x];
+}
+static int r3dDecal(int color, StructuredBuffer<int> slots, StructuredBuffer<int> atlas, int atlasCount,
+                    StructuredBuffer<int> lmeta, int layer, int cellX, int cellY, int surface, float u, float v) {
+    if (atlasCount <= 0) return color;
+    int w = lmeta[layer * 3 + 1], h = lmeta[layer * 3 + 2];
+    if (cellX < 0 || cellY < 0 || cellX >= w || cellY >= h || surface < 0 || surface >= 4) return color;
+    int decal = slots[(lmeta[layer * 3] + cellY * w + cellX) * 4 + surface];
+    if (decal < 0 || decal >= atlasCount) return color;
+    int x = clamp((int)((u - floor(u)) * 128.0f), 0, 127);
+    int y = clamp((int)((v - floor(v)) * 128.0f), 0, 127);
+    int overlay = atlas[decal * 16384 + y * 128 + x], alpha = (overlay >> 24) & 255;
+    if (alpha == 0) return color;
+    int r = ((color >> 16) & 255) + ((((overlay >> 16) & 255) - ((color >> 16) & 255)) * alpha) / 255;
+    int g = ((color >> 8) & 255) + ((((overlay >> 8) & 255) - ((color >> 8) & 255)) * alpha) / 255;
+    int b = (color & 255) + (((overlay & 255) - (color & 255)) * alpha) / 255;
+    return (r << 16) | (g << 8) | b;
 }
 
 static int r3dLight(int color, float shade, float torch, float z) {
@@ -208,11 +224,13 @@ StructuredBuffer<int> wallTex : register(t3);
 StructuredBuffer<int> finishTex : register(t4);
 StructuredBuffer<int> floorTex : register(t5);
 StructuredBuffer<int> ceilTex : register(t6);
-StructuredBuffer<int> ip : register(t7);
-StructuredBuffer<float> dp : register(t8);
-StructuredBuffer<float> apv : register(t9);
-StructuredBuffer<int> cells : register(t10);
-StructuredBuffer<int> lmeta : register(t11);
+StructuredBuffer<int> decalSlots : register(t7);
+StructuredBuffer<int> decalAtlas : register(t8);
+StructuredBuffer<int> ip : register(t9);
+StructuredBuffer<float> dp : register(t10);
+StructuredBuffer<float> apv : register(t11);
+StructuredBuffer<int> cells : register(t12);
+StructuredBuffer<int> lmeta : register(t13);
 // Shader parameters: DirectX reads cbuffer b0, Vulkan (dxc -spirv) reads 128 bytes of push constants.
 #ifdef __spirv__
 struct RcjmsParams { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
@@ -316,6 +334,8 @@ RWStructuredBuffer<int> outBuf : register(u0);
     else if (slot == 2) color = r3dSample(floorTex, ip[8], ip[9], bestS, bestT, wall, R3D_FLOOR_BASE);
     else color = r3dSample(ceilTex, ip[10], ip[11], bestS, bestT, wall, R3D_CEIL_BASE);
     if (tint != 0) color = r3dTint(color, tint, 0.45f);
+    color = r3dDecal(color, decalSlots, decalAtlas, ip[14], lmeta, (int)tris[o + 28], (int)tris[o + 26],
+                     (int)tris[o + 27], (int)tris[o + 29], bestS, wall ? 1.0f - bestT : bestT);
 
     float z = 1.0f / best;
     float flat = hyp ? r3dUnwarp(z, curv) : z;

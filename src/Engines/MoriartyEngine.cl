@@ -8,15 +8,15 @@
 #define MO_FINISH_BASE 0x33FF66
 #define WORLD __global const int* maps, __global const int* grid, __global const int* meta, __global const int* corners, __global const float* sdf, __global const int* portals
 #define WCALL maps, grid, meta, corners, sdf, portals
-#define TEXARGS __global const int* wallTex, int ww, int wh, __global const int* finishTex, int fw, int fh, __global const int* floorTex, int flw, int flh, __global const int* ceilTex, int clw, int clh
-#define TCALL wallTex, ww, wh, finishTex, fw, fh, floorTex, flw, flh, ceilTex, clw, clh
+#define TEXARGS __global const int* wallTex, int ww, int wh, __global const int* finishTex, int fw, int fh, __global const int* floorTex, int flw, int flh, __global const int* ceilTex, int clw, int clh, __global const int* decalSlots, __global const int* decalAtlas
+#define TCALL wallTex, ww, wh, finishTex, fw, fh, floorTex, flw, flh, ceilTex, clw, clh, decalSlots, decalAtlas
 #define COLF 35
 
 __constant float MO_AO_H[4] = {0.08f, 0.20f, 0.36f, 0.60f};
 
 typedef struct {
     float playerX, playerY, camZ, dirX, dirY, cosP, sinP, tanHalf, verticalTan, skyTime;
-    int W, H, floors, tinted, aoN, reflDepth, reflSteps, edgeGrid, columnPath, skyOn;
+    int W, H, floors, tinted, aoN, reflDepth, reflSteps, edgeGrid, columnPath, skyOn, atlasCount;
 } Par;
 
 typedef struct {
@@ -43,6 +43,7 @@ static Par makePar(__global const float* dp, __global const int* ip) {
     p.W = ip[0]; p.H = ip[1]; p.floors = ip[2]; p.tinted = ip[3];
     p.aoN = ip[13]; p.reflDepth = ip[14]; p.reflSteps = ip[15]; p.edgeGrid = ip[16]; p.columnPath = ip[17];
     p.skyOn = ip[18]; p.skyTime = dp[9];
+    p.atlasCount = ip[19];
     return p;
 }
 
@@ -109,6 +110,21 @@ static int sampleNearestM(__global const int* tex, int tw, int th, float wx, flo
     int tx = min((int)(fx * tw), tw - 1);
     int ty = min((int)(fy * th), th - 1);
     return tex[ty * tw + tx];
+}
+static int decalColorM(int color, __global const int* slots, __global const int* atlas, int atlasCount,
+                       __global const int* meta, int layer, int cellX, int cellY, int surface, float u, float v) {
+    if (atlasCount <= 0) return color;
+    int mw = meta[8 * layer + 1], mh = meta[8 * layer + 2];
+    if (cellX < 0 || cellY < 0 || cellX >= mw || cellY >= mh || surface < 0 || surface >= 4) return color;
+    int slot = slots[(meta[8 * layer] + cellY * mw + cellX) * 4 + surface];
+    if (slot < 0 || slot >= atlasCount) return color;
+    int x = clamp((int)((u - floor(u)) * 128.0f), 0, 127), y = clamp((int)((v - floor(v)) * 128.0f), 0, 127);
+    int overlay = atlas[slot * 16384 + y * 128 + x], alpha = (overlay >> 24) & 255;
+    if (alpha == 0) return color;
+    int r = ((color >> 16) & 255) + ((((overlay >> 16) & 255) - ((color >> 16) & 255)) * alpha) / 255;
+    int g = ((color >> 8) & 255) + ((((overlay >> 8) & 255) - ((color >> 8) & 255)) * alpha) / 255;
+    int b = (color & 255) + (((overlay & 255) - (color & 255)) * alpha) / 255;
+    return (r << 16) | (g << 8) | b;
 }
 static int cellT(WORLD, int L, int x, int y) {
     int w = meta[8 * L + 1], h = meta[8 * L + 2];
@@ -649,6 +665,8 @@ static int litM(WORLD, TEXARGS, Par* p, TH* h, float pathBefore, LO* lo) {
     if (h->isPlane) {
         int floorP = h->type == -1;
         base = sampleNearestM(floorP ? floorTex : ceilTex, floorP ? flw : clw, floorP ? flh : clh, h->x, h->y, floorP ? MO_FLOOR_BASE : MO_CEIL_BASE);
+        base = decalColorM(base, decalSlots, decalAtlas, p->atlasCount, meta, L, (int)floor(h->x), (int)floor(h->y),
+                           floorP ? 1 : 2, h->x, h->y);
         if (floorP && p->tinted) base = tintStairsM(maps, meta, base, h->x, h->y, L);
         nx = 0; ny = 0; nz = floorP ? 1 : -1;
         ao = occlusionM(WCALL, L, p->aoN, h->x, h->y, h->z, nx, ny, nz);
@@ -666,6 +684,9 @@ static int litM(WORLD, TEXARGS, Par* p, TH* h, float pathBefore, LO* lo) {
             int ty = min((int)((1.0f - h->wallV) * th), th - 1);
             base = tex[ty * tw + max(0, tx)];
         }
+        base = decalColorM(base, decalSlots, decalAtlas, p->atlasCount, meta, L,
+                           (int)floor(h->x + h->dirX * 0.001f), (int)floor(h->y + h->dirY * 0.001f),
+                           finish ? 3 : 0, h->wallU, 1.0f - h->wallV);
         if (h->curved) { nx = h->nrmX; ny = h->nrmY; }
         else {
             nx = h->side == 0 ? (h->dirX > 0 ? -1 : 1) : 0;
@@ -744,6 +765,7 @@ __kernel void mo_primary(WORLD, __global const float* colBuf, __global int* kind
 }
 
 __kernel void mo_shade(WORLD, __global const int* wallTex, __global const int* finishTex, __global const int* floorTex, __global const int* ceilTex,
+                       __global const int* decalSlots, __global const int* decalAtlas,
                        __global const float* colBuf, __global const int* kindIn, __global const float* distIn,__global int* out,  __global const float* dp, __global const int* ip) {
     Par p = makePar(dp, ip);
     int ww = ip[4], wh = ip[5], fw = ip[6], fh = ip[7], flw = ip[8], flh = ip[9], clw = ip[10], clh = ip[11];

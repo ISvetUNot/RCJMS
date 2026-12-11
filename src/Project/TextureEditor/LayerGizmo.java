@@ -138,7 +138,14 @@ final class LayerGizmo {
         return s.withTransform(s.x() + ux * centreX + vx * centreY, s.y() + uy * centreX + vy * centreY, s.rotation(), sx, sy);
     }
     private static int side(double along, double half) { return Math.abs(along) < half * 0.25 ? 0 : (along > 0 ? 1 : -1); }
-    static SpriteLayer nudge(SpriteLayer layer, double dx, double dy) { return layer.withPosition(layer.x() + dx, layer.y() + dy); }
+    static SpriteLayer nudge(SpriteLayer layer, double dx, double dy) { return layer.withPosition(layer.x() + dx, layer.y() + dy).aligned(); }
+    static SpriteLayer snap(Kind kind, SpriteLayer layer) {
+        return switch (kind) {
+            case MOVE -> layer.aligned();
+            case SCALE, RECT -> layer.withWholePixelScale().aligned();
+            case ROTATE -> Math.abs(layer.rotation() % 90) < 1e-9 ? layer.aligned() : layer;
+        };
+    }
     //endregion
 
     //region Painting

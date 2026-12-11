@@ -188,11 +188,13 @@ public final class SRCEngine implements RenderEngine {
                 u = Math.clamp(u, 0.0, 0.999999);
                 if (type == 1) {
                     columnRay.wallDist = dist; columnRay.wallTexU = u; columnRay.wallSide = side;
+                    columnRay.wallCellX = cx; columnRay.wallCellY = cy; columnRay.wallMap = rayState.map;
                     return;
                 }
                 if (columnRay.finCount < ColumnRay.MAX_FIN) {
                     int k = columnRay.finCount++;
                     columnRay.finishDist[k] = dist; columnRay.finishTexU[k] = u; columnRay.finishSide[k] = side;
+                    columnRay.finishCellX[k] = cx; columnRay.finishCellY[k] = cy; columnRay.finishMap[k] = rayState.map;
                 }
             }
         }
@@ -213,6 +215,7 @@ public final class SRCEngine implements RenderEngine {
             double z = z0 + sigma * d;
             if (z <= 0.5) {
                 rayState.hitKind = HIT_WALL; rayState.hitType = 2; rayState.hitSide = columnRay.finishSide[k]; rayState.hitU = columnRay.finishTexU[k];
+                rayState.hitCellX = columnRay.finishCellX[k]; rayState.hitCellY = columnRay.finishCellY[k]; rayState.map = columnRay.finishMap[k];
                 rayState.hitDist = d * scale;
                 rayState.hitFrac = Math.clamp((0.5 - z) / 0.5, 0.0, 0.999999);
                 return shadeMarch(renderFrame, rayState, lightDistance);
@@ -221,6 +224,7 @@ public final class SRCEngine implements RenderEngine {
         if (columnRay.wallDist < planeD && columnRay.wallDist < columnRay.exitD) {
             double z = z0 + sigma * columnRay.wallDist;
             rayState.hitKind = HIT_WALL; rayState.hitType = 1; rayState.hitSide = columnRay.wallSide; rayState.hitU = columnRay.wallTexU;
+            rayState.hitCellX = columnRay.wallCellX; rayState.hitCellY = columnRay.wallCellY; rayState.map = columnRay.wallMap;
             rayState.hitDist = columnRay.wallDist * scale;
             rayState.hitFrac = Math.clamp(1.0 - z, 0.0, 0.999999);
             return shadeMarch(renderFrame, rayState, lightDistance);
@@ -281,6 +285,7 @@ public final class SRCEngine implements RenderEngine {
             if ((type == 1 || type == 2) && rayState.z >= 0.0 && rayState.z <= wallHeightForType(type)) {
                 rayState.hitKind = HIT_WALL;
                 rayState.hitType = type;
+                rayState.hitCellX = cx; rayState.hitCellY = cy;
                 rayState.hitDist = hypPerceivedOf(rayState);
                 rayState.hitSide = faceSide;
                 double u = faceCoord - Math.floor(faceCoord);
@@ -517,6 +522,8 @@ public final class SRCEngine implements RenderEngine {
                 color = texture.pixels()[ty * texture.width() + tx];
             }
             else color = finish ? finishBaseColor : wallBaseColor;
+            color = renderFrame.decalFrame.apply(color, rayState.map, rayState.hitCellX, rayState.hitCellY,
+                    finish ? DecalSystem.FINISH : DecalSystem.WALLS, rayState.hitU, rayState.hitFrac);
             double brightness = Math.clamp(1.0 - rayState.hitDist / lightDistance, 0.03, 1.0);
             if (rayState.hitSide == 1) brightness *= 0.85;
             return applyBrightness(color, brightness);
@@ -524,6 +531,8 @@ public final class SRCEngine implements RenderEngine {
         boolean floor = rayState.hitKind == HIT_FLOOR;
         if (!floor && renderFrame.skyCeiling) return SkyCeiling.colorDir(rayState.dx, rayState.dy, rayState.dz, renderFrame.skyTime);
         int color = floor ? planeColor(renderFrame.floorTexture, rayState.hitX, rayState.hitY, floorBaseColor) : planeColor(renderFrame.ceilingTexture, rayState.hitX, rayState.hitY, ceilingBaseColor);
+        color = renderFrame.decalFrame.applyAt(color, rayState.map, floor ? DecalSystem.FLOOR : DecalSystem.CEILING,
+                rayState.hitX, rayState.hitY, rayState.hitX - Math.floor(rayState.hitX), rayState.hitY - Math.floor(rayState.hitY));
         if (floor && hasFloors(renderFrame)) color = tintStairs(color, rayState.hitX, rayState.hitY, rayState.map);
         double brightness = Math.clamp(1.0 - rayState.hitDist / lightDistance, 0.05, 1.0);
         return applyBrightness(color, brightness);
@@ -573,8 +582,11 @@ public final class SRCEngine implements RenderEngine {
         final SDFField[] segDistField = new SDFField[MAX_SEG];
         final double[] finishDist = new double[MAX_FIN], finishTexU = new double[MAX_FIN];
         final int[] finishSide = new int[MAX_FIN];
+        final int[] finishCellX = new int[MAX_FIN], finishCellY = new int[MAX_FIN];
+        final int[][][] finishMap = new int[MAX_FIN][][];
         double wallDist, wallTexU;
-        int wallSide;
+        int wallSide, wallCellX, wallCellY;
+        int[][] wallMap;
         double exitD;
         final RayState ray = new RayState();
         boolean exhausted;
@@ -584,7 +596,7 @@ public final class SRCEngine implements RenderEngine {
         int[][] map;
         PortalData portals;
         SDFField field;
-        int hops, hitKind, hitType, hitSide;
+        int hops, hitKind, hitType, hitSide, hitCellX, hitCellY;
         boolean hyp, exhausted;
 
         void resetHyp(double x0, double y0, double z0, double[] ray, int[][] m) {
@@ -595,7 +607,7 @@ public final class SRCEngine implements RenderEngine {
             hypZ0 = z0;
             floorD = hypFloorDistance(z0, slope, L);
             ceilD = hypCeilDistance(z0, slope, L);
-            dist = 0; map = m; portals = null; field = null; hops = 0; hitKind = 0;
+            dist = 0; map = m; portals = null; field = null; hops = 0; hitKind = 0; hitCellX = hitCellY = -1;
             hyp = true; exhausted = false;
         }
         void reset(double x0, double y0, double z0, double rx, double ry, double rz, int[][] m, PortalData portalData) {
@@ -608,6 +620,7 @@ public final class SRCEngine implements RenderEngine {
             field = null;
             hops = 0;
             hitKind = 0;
+            hitCellX = hitCellY = -1;
         }
     }
     //endregion
@@ -617,10 +630,10 @@ public final class SRCEngine implements RenderEngine {
         private final String source = Project.Gpu.KernelSource.load(SRCEngine.class, SkyCeiling.GPU_SOURCE);
         private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
         private final GpuBackend backend;
-        private static final int DP_COUNT = 13, IP_COUNT = 14;
+        private static final int DP_COUNT = 13, IP_COUNT = 15;
         private GpuProgram program;
-        private GpuProgram.Buffer maps, grid, meta, portals, camX, dp, ip, out, wall, finish, floor, ceil;
-        private int[] wallSrc, finishSrc, floorSrc, ceilSrc;
+        private GpuProgram.Buffer maps, grid, meta, portals, camX, dp, ip, out, wall, finish, floor, ceil, decalSlots, decalAtlas;
+        private int[] wallSrc, finishSrc, floorSrc, ceilSrc, decalSlotsSrc, decalAtlasSrc;
 
         private Gpu(GpuBackend backend) { this.backend = backend; }
 
@@ -680,9 +693,18 @@ public final class SRCEngine implements RenderEngine {
             ceil = ensure(ceil, 4L * renderFrame.ceilingTexture.pixels().length);
             if (ceil != before || renderFrame.ceilingTexture.pixels() != ceilSrc) { ceilSrc = renderFrame.ceilingTexture.pixels(); program.write(ceil, ceilSrc, ceilSrc.length); }
 
+            int[] slots = renderFrame.decalFrame.surfaceSlots(), atlas = renderFrame.decalFrame.atlas();
+            before = decalSlots;
+            decalSlots = ensure(decalSlots, 4L * slots.length);
+            if (decalSlots != before || slots != decalSlotsSrc) { decalSlotsSrc = slots; if (slots.length > 0) program.write(decalSlots, slots, slots.length); }
+            before = decalAtlas;
+            decalAtlas = ensure(decalAtlas, 4L * atlas.length);
+            if (decalAtlas != before || atlas != decalAtlasSrc) { decalAtlasSrc = atlas; if (atlas.length > 0) program.write(decalAtlas, atlas, atlas.length); }
+
             // The DirectX shader uses the exact per-pixel path; OpenCL keeps the column cache optimization.
             boolean columns = backend == GpuBackend.OPENCL && renderFrame.cameraPitch == 0;
-            program.run(width, columns ? 1 : height, maps, grid, meta, portals, wall, finish, floor, ceil, camX, dp, ip, out);
+            program.run(width, columns ? 1 : height, maps, grid, meta, portals, wall, finish, floor, ceil,
+                    decalSlots, decalAtlas, camX, dp, ip, out);
             program.read(out, renderFrame.renderPixels, width * height);
         }
         private GpuProgram.Buffer ensure(GpuProgram.Buffer current, long bytes) {
@@ -700,7 +722,7 @@ public final class SRCEngine implements RenderEngine {
                     renderFrame.floorTexture.width(), renderFrame.floorTexture.height(),
                     renderFrame.ceilingTexture.width(), renderFrame.ceilingTexture.height(),
                     renderFrame.cameraPitch == 0 ? 1 : 0,
-                    renderFrame.skyCeiling ? 1 : 0
+                    renderFrame.skyCeiling ? 1 : 0, renderFrame.decalFrame.atlasSlotCount()
             };
         }
         private static double[] cameraParams(RenderFrame renderFrame, int width, int height) {

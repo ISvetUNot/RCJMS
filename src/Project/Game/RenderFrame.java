@@ -29,11 +29,13 @@ public final class RenderFrame {
     //region Maze Data
     public int[][][] map3D;
     public int[][] map;
+    public int currentFloor;
     public PortalData[] floorPortalsAll;
     public PortalData portals;
     //endregion
     //region Textures
     public RuntimeTexture wallTexture, floorTexture, ceilingTexture, finishTexture;
+    public DecalFrame decalFrame = DecalFrame.EMPTY;
     //endregion
     //region Edge Caches
     public int[] wallTopCache, wallBottomCache;

@@ -168,7 +168,7 @@ public final class EditorKit {
     //region Glyphs
     public enum Glyph {
         BRUSH, ERASER, FILL, PICKER, BOX, PORTAL, PORTAL_ONE, UNDO, REDO, ZOOM_IN, ZOOM_OUT, FIT, BACK, SAVE, PLAY, PLUS, MINUS, TRASH, FOLDER,
-        DICE, HELP, FLAG, UP, DOWN, IMPORT, CHECK, WARN, NEW, ARROW, WALL, PATH, HAND_TOOL, MOVE_TOOL, ROTATE_TOOL, SCALE_TOOL, RECT_TOOL;
+        DICE, HELP, FLAG, UP, DOWN, IMPORT, CHECK, WARN, NEW, ARROW, WALL, PATH, HAND_TOOL, MOVE_TOOL, ROTATE_TOOL, SCALE_TOOL, RECT_TOOL, DECAL, NODES;
 
         public void paint(Graphics2D g2d, double x, double y, double size, Color color) {
             Graphics2D clippedG2d = (Graphics2D) g2d.create();
@@ -291,6 +291,20 @@ public final class EditorKit {
                     folder.moveTo(0.10, 0.22); folder.lineTo(0.38, 0.22); folder.lineTo(0.46, 0.33); folder.lineTo(0.90, 0.33);
                     folder.lineTo(0.90, 0.80); folder.lineTo(0.10, 0.80); folder.closePath();
                     clippedG2d.draw(folder);
+                }
+                case DECAL -> {
+                    clippedG2d.fill(new Ellipse2D.Double(0.22, 0.30, 0.46, 0.42));
+                    clippedG2d.fill(new Ellipse2D.Double(0.58, 0.18, 0.22, 0.2));
+                    clippedG2d.fill(new Ellipse2D.Double(0.62, 0.58, 0.18, 0.18));
+                    clippedG2d.fill(new Ellipse2D.Double(0.12, 0.72, 0.12, 0.12));
+                    clippedG2d.fill(new Ellipse2D.Double(0.36, 0.14, 0.1, 0.1));
+                }
+                case NODES -> {
+                    clippedG2d.draw(new RoundRectangle2D.Double(0.08, 0.14, 0.26, 0.22, 0.06, 0.06));
+                    clippedG2d.draw(new RoundRectangle2D.Double(0.08, 0.64, 0.26, 0.22, 0.06, 0.06));
+                    clippedG2d.draw(new RoundRectangle2D.Double(0.66, 0.39, 0.26, 0.22, 0.06, 0.06));
+                    clippedG2d.draw(new CubicCurve2D.Double(0.34, 0.25, 0.52, 0.25, 0.50, 0.50, 0.66, 0.50));
+                    clippedG2d.draw(new CubicCurve2D.Double(0.34, 0.75, 0.52, 0.75, 0.50, 0.50, 0.66, 0.50));
                 }
                 case DICE -> {
                     clippedG2d.draw(new RoundRectangle2D.Double(0.14, 0.14, 0.72, 0.72, 0.16, 0.16));

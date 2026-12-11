@@ -104,11 +104,17 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
     private static final double BOB_RATE = 2 * Math.PI * ((double) 8192 / 20) * DOOM_TICS_PER_SECOND / 8192;
     //endregion
     //region Textures
-    private final TextureAnimation wallTexture = TextureAnimation.read(AppPaths.WALL_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE);
-    private final TextureAnimation floorTexture = TextureAnimation.read(AppPaths.FLOOR_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE);
-    private final TextureAnimation ceilingTexture = TextureAnimation.read(AppPaths.CEILING_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE);
+    private final DecalSystem decals = new DecalSystem(
+            TextureSource.read(AppPaths.WALL_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE),
+            TextureSource.read(AppPaths.FLOOR_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE),
+            TextureSource.read(AppPaths.CEILING_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_TEXTURE_SIZE),
+            TextureSource.read(AppPaths.FINISH_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_FINISH_HEIGHT),
+            TextureFx.loadDecals());
+    private final TextureSource wallTexture = decals.source(DecalSystem.WALLS);
+    private final TextureSource floorTexture = decals.source(DecalSystem.FLOOR);
+    private final TextureSource ceilingTexture = decals.source(DecalSystem.CEILING);
+    private final TextureSource finishTexture = decals.source(DecalSystem.FINISH);
     private volatile double animationClockMs;
-    private final TextureAnimation finishTexture = TextureAnimation.read(AppPaths.FINISH_TEXTURE_FILE, TextureEditorView.MAX_TEXTURE_SIZE, TextureEditorView.MAX_FINISH_HEIGHT);
     //endregion
     //region Mini Map State
     public static int MINI_MAP_WIDTH = 180, MINI_MAP_HEIGHT = 180;
@@ -736,6 +742,16 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         playerX = Math.clamp(playerX, 0.0001, mapWidth() - 0.0001);
         playerY = Math.clamp(playerY, 0.0001, mapHeight() - 0.0001);
 
+        if (decals.anyEnabled()) {
+            boolean touchesFinish = false;
+            if (moved > 1e-6) {
+                int aheadX = Math.clamp((int) (moveStartX + movementX / moved * 0.45), 0, mapWidth() - 1);
+                int aheadY = Math.clamp((int) (moveStartY + movementY / moved * 0.45), 0, mapHeight() - 1);
+                touchesFinish = map[aheadY][aheadX] == MazeGenerator.FINISH;
+            }
+            decals.update(deltaTiime, moveStartX, moveStartY, playerX, playerY, moved, Math.atan2(movementY, movementX), touchesFinish, map, currentFloor);
+        }
+
         applyPortalStep(moveStartX, moveStartY, movementX, movementY);
         if (reachedFinish()) return;
 
@@ -952,6 +968,8 @@ public class GameView extends JPanel implements Runnable, KeyListener, MouseMoti
         renderFrame.curvature = HYPERBOLIC_CURVATURE;
         renderFrame.map = map;
         renderFrame.map3D = map3D;
+        renderFrame.currentFloor = currentFloor;
+        renderFrame.decalFrame = decals.frame(map, map3D, currentFloor, (long) animationClockMs);
         renderFrame.pixels = pixels;
         renderFrame.playerX = playerX;
         renderFrame.playerY = playerY;

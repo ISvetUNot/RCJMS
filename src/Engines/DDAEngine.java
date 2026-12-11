@@ -653,12 +653,15 @@ public final class DDAEngine implements RenderEngine {
                         color = finish ? finishPixels[ty * tw + tx] : wallPixels[ty * tw + tx];
                     }
                     else color = finish ? finishBaseColor : wallBaseColor;
+                    color = fr.decalFrame.apply(color, m, mapX, mapY, finish ? DecalSystem.FINISH : DecalSystem.WALLS, u, fraction);
                     double brightness = wallBrightness(wT * norm, lightDistance, wSide);
                     fr.renderPixels[offset] = applyBrightness(color, brightness);
                 }
                 else if (Double.isFinite(tPlane) && (floorPlane || !fr.skyCeiling)) {
                     double wx = baseX + rx * tPlane, wy = baseY + ry * tPlane;
                     int color = floorPlane ? surfaceColor(fr.floorTexture, wx, wy, floorBaseColor, cfgQuality) : surfaceColor(fr.ceilingTexture, wx, wy, ceilingBaseColor, cfgQuality);
+                    color = fr.decalFrame.applyAt(color, m, floorPlane ? DecalSystem.FLOOR : DecalSystem.CEILING, wx, wy,
+                            wx - Math.floor(wx), wy - Math.floor(wy));
                     if (floorPlane && hasFloors(fr)) color = tintStairs(color, wx, wy, m);
                     double brightness = Math.clamp(1.0 - tPlane * norm / lightDistance, 0.05, 1.0);
                     fr.renderPixels[offset] = applyBrightness(color, brightness);
@@ -717,6 +720,8 @@ public final class DDAEngine implements RenderEngine {
                     fr.renderPixels[offset + x] = SkyCeiling.colorDir(leftRayX + x * rayStepX, leftRayY + x * rayStepY, rowV, fr.skyTime);
                 } else if (!covered) {
                     int color = floor ? surfaceColor(fr.floorTexture, worldX, worldY, floorBaseColor, quality) : surfaceColor(fr.ceilingTexture, worldX, worldY, ceilingBaseColor, quality);
+                    color = fr.decalFrame.applyAt(color, fr.map, floor ? DecalSystem.FLOOR : DecalSystem.CEILING, worldX, worldY,
+                            worldX - Math.floor(worldX), worldY - Math.floor(worldY));
                     if (floor && tinted) color = tintStairs(color, worldX, worldY, fr.map);
                     double pixelBrightness = brightness;
                     if (!hyperbolic) {
@@ -744,11 +749,15 @@ public final class DDAEngine implements RenderEngine {
             boolean floor = hit.type == -1;
             if (!floor && renderFrame.skyCeiling) return SkyCeiling.colorDir(hit.dirX, hit.dirY, hit.dirZ, renderFrame.skyTime);
             int color = floor ? planeFn.at(renderFrame.floorTexture, hit.x, hit.y, floorBaseColor) : planeFn.at(renderFrame.ceilingTexture, hit.x, hit.y, ceilingBaseColor);
+            color = renderFrame.decalFrame.applyAt(color, hit.map, floor ? DecalSystem.FLOOR : DecalSystem.CEILING, hit.x, hit.y,
+                    hit.x - Math.floor(hit.x), hit.y - Math.floor(hit.y));
             if (floor && hasFloors(renderFrame)) color = tintStairs(color, hit.x, hit.y, hit.map);
             return applyBrightness(color, Math.clamp(1.0 - hit.distance / lightDistance, 0.05, 1.0));
         }
         boolean finish = hit.type == 2;
         int color = sampleWallTexture(finish ? renderFrame.finishTexture : renderFrame.wallTexture, hit);
+        color = renderFrame.decalFrame.applyWall(color, hit.map, finish ? DecalSystem.FINISH : DecalSystem.WALLS,
+                hit.x, hit.y, hit.dirX, hit.dirY, hit.wallU, 1.0 - hit.wallV);
         double brightness = Math.clamp(1.0 - hit.distance / lightDistance, 0.03, 1.0);
         if (hit.side == 1) brightness *= 0.85;
         return applyBrightness(color, brightness);
@@ -824,10 +833,10 @@ public final class DDAEngine implements RenderEngine {
         private final String source = Project.Gpu.KernelSource.load(DDAEngine.class, SkyCeiling.GPU_SOURCE);
         private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
         private final GpuBackend backend;
-        private static final int DP_COUNT = 12, IP_COUNT = 14;
+        private static final int DP_COUNT = 12, IP_COUNT = 15;
         private ComputeDevice device;
-        private ComputeDevice.Buffer maps, grid, meta, portals, camX, out, wall, finish, floor, ceil;
-        private int[] wallSrc, finishSrc, floorSrc, ceilSrc;
+        private ComputeDevice.Buffer maps, grid, meta, portals, camX, out, wall, finish, floor, ceil, decalSlots, decalAtlas;
+        private int[] wallSrc, finishSrc, floorSrc, ceilSrc, decalSlotsSrc, decalAtlasSrc;
 
         private Gpu(GpuBackend backend) { this.backend = backend; }
         static boolean tryRender(RenderFrame renderFrame, GpuBackend backend) {
@@ -884,7 +893,15 @@ public final class DDAEngine implements RenderEngine {
             ceil = ensure(ceil, renderFrame.ceilingTexture.pixels().length, ComputeDevice.Kind.INT);
             if (ceil != before || renderFrame.ceilingTexture.pixels() != ceilSrc) { ceilSrc = renderFrame.ceilingTexture.pixels(); device.upload(ceil, ceilSrc, ceilSrc.length); }
 
-            ComputeDevice.Buffer[] inputs = {maps, grid, meta, portals, wall, finish, floor, ceil, camX};
+            int[] slots = renderFrame.decalFrame.surfaceSlots(), atlas = renderFrame.decalFrame.atlas();
+            before = decalSlots;
+            decalSlots = ensure(decalSlots, Math.max(1, slots.length), ComputeDevice.Kind.INT);
+            if (decalSlots != before || slots != decalSlotsSrc) { decalSlotsSrc = slots; if (slots.length > 0) device.upload(decalSlots, slots, slots.length); }
+            before = decalAtlas;
+            decalAtlas = ensure(decalAtlas, Math.max(1, atlas.length), ComputeDevice.Kind.INT);
+            if (decalAtlas != before || atlas != decalAtlasSrc) { decalAtlasSrc = atlas; if (atlas.length > 0) device.upload(decalAtlas, atlas, atlas.length); }
+
+            ComputeDevice.Buffer[] inputs = {maps, grid, meta, portals, wall, finish, floor, ceil, decalSlots, decalAtlas, camX};
             device.dispatch(width, height, inputs, out, ipValues(renderFrame, scene, width, height), cameraParams(renderFrame, width, height));
             device.download(out, renderFrame.renderPixels, width * height);
         }
@@ -908,7 +925,7 @@ public final class DDAEngine implements RenderEngine {
                     renderFrame.finishTexture.width(), renderFrame.finishTexture.height(),
                     renderFrame.floorTexture.width(), renderFrame.floorTexture.height(),
                     renderFrame.ceilingTexture.width(), renderFrame.ceilingTexture.height(),
-                    renderFrame.skyCeiling ? 1 : 0
+                    renderFrame.skyCeiling ? 1 : 0, renderFrame.decalFrame.atlasSlotCount()
             };
         }
         static double[] cameraParams(RenderFrame renderFrame, int width, int height) {

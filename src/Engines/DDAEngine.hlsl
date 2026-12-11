@@ -241,14 +241,33 @@ static int skyDirGpu(float dx, float dy, float dz, float time) { return skyColor
         if (quality == 0) return base;
         return sampleNearest(tex, tw, th, wx, wy, base);
     }
+    static int decalColorGpu(int color, StructuredBuffer<int> slots, StructuredBuffer<int> atlas, int atlasCount,
+                             StructuredBuffer<int> meta, int layer, int cellX, int cellY, int surface, float u, float v) {
+        if (atlasCount <= 0) return color;
+        int mw = meta[3 * layer + 1], mh = meta[3 * layer + 2];
+        if (cellX < 0 || cellY < 0 || cellX >= mw || cellY >= mh || surface < 0 || surface >= 4) return color;
+        int slot = slots[(meta[3 * layer] + cellY * mw + cellX) * 4 + surface];
+        if (slot < 0 || slot >= atlasCount) return color;
+        int x = clamp((int)((u - floor(u)) * 128.0f), 0, 127);
+        int y = clamp((int)((v - floor(v)) * 128.0f), 0, 127);
+        int overlay = atlas[slot * 16384 + y * 128 + x], alpha = (overlay >> 24) & 255;
+        if (alpha == 0) return color;
+        int r = ((color >> 16) & 255) + ((((overlay >> 16) & 255) - ((color >> 16) & 255)) * alpha) / 255;
+        int g = ((color >> 8) & 255) + ((((overlay >> 8) & 255) - ((color >> 8) & 255)) * alpha) / 255;
+        int b = (color & 255) + (((overlay & 255) - (color & 255)) * alpha) / 255;
+        return (r << 16) | (g << 8) | b;
+    }
     static int shadeHit(Hit h, float lightDistance, int tinted, int quality, StructuredBuffer<int>  maps, StructuredBuffer<int>  meta,
                         StructuredBuffer<int>  wallTex, int ww, int wh, StructuredBuffer<int>  finishTex, int fw, int fh,
-                        StructuredBuffer<int>  floorTex, int flw, int flh,StructuredBuffer<int>  ceilTex, int clw, int clh, int sky, float skyTime) {
+                        StructuredBuffer<int>  floorTex, int flw, int flh,StructuredBuffer<int>  ceilTex, int clw, int clh,
+                        StructuredBuffer<int> decalSlots, StructuredBuffer<int> decalAtlas, int atlasCount, int sky, float skyTime) {
         if (!h.hit) return sky ? skyDirGpu(h.dirX, h.dirY, h.dirZ, skyTime) : CEILING_BASE;
         if (h.isPlane) {
             int isFloor = h.type == -1;
             if (!isFloor && sky) return skyDirGpu(h.dirX, h.dirY, h.dirZ, skyTime);
             int color = isFloor ? surfaceColorGpu(floorTex, flw, flh, h.x, h.y, FLOOR_BASE, quality) : surfaceColorGpu(ceilTex, clw, clh, h.x, h.y, CEILING_BASE, quality);
+            color = decalColorGpu(color, decalSlots, decalAtlas, atlasCount, meta, h.layer, (int)floor(h.x), (int)floor(h.y),
+                                  isFloor ? 1 : 2, h.x, h.y);
             if (isFloor && tinted) color = tintStairsGpu(color, h.x, h.y, h.layer, maps, meta);
             return applyBrightnessGpu(color, clamp(1.0f - h.distance / lightDistance, 0.05f, 1.0f));
         }
@@ -270,6 +289,9 @@ static int skyDirGpu(float dx, float dy, float dz, float time) { return skyColor
                 color = wallTex[ty * ww + max(0, tx)];
             }
         }
+        int cellX = (int)floor(h.x + h.dirX * 0.001f), cellY = (int)floor(h.y + h.dirY * 0.001f);
+        color = decalColorGpu(color, decalSlots, decalAtlas, atlasCount, meta, h.layer, cellX, cellY,
+                              finish ? 3 : 0, h.wallU, 1.0f - h.wallV);
         float brightness = clamp(1.0f - h.distance / lightDistance, 0.03f, 1.0f);
         if (h.side == 1) brightness *= 0.85f;
         return applyBrightnessGpu(color, brightness);
@@ -282,7 +304,9 @@ StructuredBuffer<int> wallTex : register(t4);
 StructuredBuffer<int> finishTex : register(t5);
 StructuredBuffer<int> floorTex : register(t6);
 StructuredBuffer<int> ceilTex : register(t7);
-StructuredBuffer<float> camX : register(t8);
+StructuredBuffer<int> decalSlots : register(t8);
+StructuredBuffer<int> decalAtlas : register(t9);
+StructuredBuffer<float> camX : register(t10);
 // Shader parameters: DirectX reads cbuffer b0, Vulkan (dxc -spirv) reads 128 bytes of push constants.
 #ifdef __spirv__
 struct RcjmsParams { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
@@ -314,5 +338,6 @@ RWStructuredBuffer<int> outBuf : register(u0);
         float inv = 1.0f / sqrt(rx * rx + ry * ry + rz * rz);
 
         Hit h = traceRay(playerX, playerY, cameraHeight, rx * inv, ry * inv, rz * inv, 0, floors, maps, meta, grid, portals, MAX_PRIMARY_STEPS);
-        outBuf[y * W + x] = shadeHit(h, lightDistance, tinted, quality, maps, meta, wallTex, IP(5), IP(6), finishTex, IP(7), IP(8), floorTex, IP(9), IP(10), ceilTex, IP(11), IP(12), IP(13), DP(11));
+        outBuf[y * W + x] = shadeHit(h, lightDistance, tinted, quality, maps, meta, wallTex, IP(5), IP(6), finishTex, IP(7), IP(8),
+                                     floorTex, IP(9), IP(10), ceilTex, IP(11), IP(12), decalSlots, decalAtlas, IP(14), IP(13), DP(11));
     }

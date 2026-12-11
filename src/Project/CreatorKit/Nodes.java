@@ -15,7 +15,7 @@ public final class Nodes {
     //region Registry State
     public static final List<NodeKind> ALL = new ArrayList<>();
     private static final Map<String, NodeKind> BY_ID = new HashMap<>();
-    public static final String THEME_PREFIX = "th.";
+    public static final String THEME_PREFIX = "th.", TEXTURE_PREFIX = "tx.";
     //endregion
     //endregion
 
@@ -281,15 +281,22 @@ String of(Emit emit);
         return nodeKind;
     }
     public static boolean isTheme(String id) { return id.startsWith(THEME_PREFIX); }
+    public static boolean isTexture(String id) { return id.startsWith(TEXTURE_PREFIX); }
     public static List<NodeKind> engineKinds() {
         List<NodeKind> out = new ArrayList<>();
-        for (NodeKind nodeKind : ALL) if (!isTheme(nodeKind.id())) out.add(nodeKind);
+        for (NodeKind nodeKind : ALL) if (!isTheme(nodeKind.id()) && !isTexture(nodeKind.id())) out.add(nodeKind);
         return out;
     }
     //endregion
     //region Registration
     public static void registerTheme(NodeKind nodeKind) {
         if (!isTheme(nodeKind.id())) throw new IllegalArgumentException("not a theme node: " + nodeKind.id());
+        if (BY_ID.containsKey(nodeKind.id())) return;
+        ALL.add(nodeKind);
+        BY_ID.put(nodeKind.id(), nodeKind);
+    }
+    public static void registerTexture(NodeKind nodeKind) {
+        if (!isTexture(nodeKind.id())) throw new IllegalArgumentException("not a texture node: " + nodeKind.id());
         if (BY_ID.containsKey(nodeKind.id())) return;
         ALL.add(nodeKind);
         BY_ID.put(nodeKind.id(), nodeKind);

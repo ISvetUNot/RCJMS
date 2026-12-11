@@ -162,11 +162,11 @@ final class LayerPanel {
         catch (NumberFormatException exception) { refresh(); return; }
         SpriteLayer layer = layers.get(active);
         UnaryOperator<SpriteLayer> change;
-        if (field == xField) { if (value == layer.x()) return; change = l -> l.withPosition(value, l.y()); }
-        else if (field == yField) { if (value == layer.y()) return; change = l -> l.withPosition(l.x(), value); }
+        if (field == xField) { if (value == layer.x()) return; change = l -> l.withPosition(value, l.y()).aligned(); }
+        else if (field == yField) { if (value == layer.y()) return; change = l -> l.withPosition(l.x(), value).aligned(); }
         else if (field == rotationField) { if (value == layer.rotation()) return; change = l -> l.withTransform(l.x(), l.y(), value, l.scaleX(), l.scaleY()); }
-        else if (field == scaleXField) { if (value / 100 == layer.scaleX()) return; change = l -> l.withTransform(l.x(), l.y(), l.rotation(), value / 100, l.scaleY()); }
-        else if (field == scaleYField) { if (value / 100 == layer.scaleY()) return; change = l -> l.withTransform(l.x(), l.y(), l.rotation(), l.scaleX(), value / 100); }
+        else if (field == scaleXField) { if (value / 100 == layer.scaleX()) return; change = l -> l.withTransform(l.x(), l.y(), l.rotation(), value / 100, l.scaleY()).withWholePixelScale().aligned(); }
+        else if (field == scaleYField) { if (value / 100 == layer.scaleY()) return; change = l -> l.withTransform(l.x(), l.y(), l.rotation(), l.scaleX(), value / 100).withWholePixelScale().aligned(); }
         else { if (Math.clamp(value, 0, 100) / 100 == layer.opacity()) return; change = l -> l.withOpacity(Math.clamp(value, 0, 100) / 100); }
         host.edit(change);
     }

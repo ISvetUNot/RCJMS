@@ -43,15 +43,17 @@ StructuredBuffer<int> wallTex : register(t4);
 StructuredBuffer<int> finishTex : register(t5);
 StructuredBuffer<int> floorTex : register(t6);
 StructuredBuffer<int> ceilTex : register(t7);
-StructuredBuffer<float> sdfW : register(t8);
-StructuredBuffer<float> sdfF : register(t9);
-StructuredBuffer<int> sm : register(t10);
-StructuredBuffer<float> lut : register(t11);
+StructuredBuffer<int> decalSlots : register(t8);
+StructuredBuffer<int> decalAtlas : register(t9);
+StructuredBuffer<float> sdfW : register(t10);
+StructuredBuffer<float> sdfF : register(t11);
+StructuredBuffer<int> sm : register(t12);
+StructuredBuffer<float> lut : register(t13);
 RWStructuredBuffer<int> outBuf : register(u0);
 
 struct Hit
 {
-    int hit, isPlane, kind, side, layer;
+    int hit, isPlane, kind, side, layer, cellX, cellY;
     float distance, wallU, wallV, x, y, z, dirX, dirY, dirZ;
 };
 
@@ -93,13 +95,13 @@ Hit traceRay(float ox, float oy, float oz, float rx, float ry, float rz, int sta
 {
     Hit r;
     r.hit = 0; r.isPlane = 0; r.kind = 0; r.side = 0; r.layer = startLayer;
-    r.distance = 0; r.wallU = 0; r.wallV = 0; r.x = 0; r.y = 0; r.z = 0;
+    r.distance = 0; r.wallU = 0; r.wallV = 0; r.x = 0; r.y = 0; r.z = 0; r.cellX = 0; r.cellY = 0;
     r.dirX = 0; r.dirY = 0; r.dirZ = 0;
 
     float totalDistance = 0;
     int hops = 0, steps = 0;
     float wallT = INF_RT;
-    int wallKind = 0, wallSide = 0;
+    int wallKind = 0, wallSide = 0, wallCellX = 0, wallCellY = 0;
     int rayLayer = startLayer;
     int finished = 0;
 
@@ -164,7 +166,7 @@ Hit traceRay(float ox, float oy, float oz, float rx, float ry, float rz, int sta
             float wallZ = oz + rz * candidateT;
             if (wallZ >= 0.0f && wallZ <= wallHeightFor(kind))
             {
-                wallT = candidateT; wallKind = kind; wallSide = side;
+                wallT = candidateT; wallKind = kind; wallSide = side; wallCellX = mapX; wallCellY = mapY;
                 finished = 1;
                 break;
             }
@@ -192,6 +194,7 @@ Hit traceRay(float ox, float oy, float oz, float rx, float ry, float rz, int sta
         r.dirX = rx; r.dirY = ry; r.dirZ = rz;
         r.kind = wallKind;
         r.side = wallSide;
+        r.cellX = wallCellX; r.cellY = wallCellY;
         float wallU = wallSide == 0 ? hy : hx;
         wallU -= floor(wallU);
         if ((wallSide == 0 && rx < 0) || (wallSide == 1 && ry > 0)) wallU = 1.0f - wallU;
@@ -209,6 +212,7 @@ Hit traceRay(float ox, float oy, float oz, float rx, float ry, float rz, int sta
         r.dirX = rx; r.dirY = ry; r.dirZ = rz;
         r.kind = planeKind;
         r.side = 0;
+        r.cellX = (int)floor(r.x); r.cellY = (int)floor(r.y);
     }
     return r;
 }
@@ -231,6 +235,23 @@ int tintStairsGpu(int color, float wx, float wy, int layer)
     if (cell == 3) return tintColorGpu(color, 0x3399FF, 0.45f);
     if (cell == 4) return tintColorGpu(color, 0xFFAA33, 0.45f);
     return color;
+}
+
+int decalColorRT(int color, int layer, int cellX, int cellY, int surface, float u, float v)
+{
+    if (IP(15) <= 0) return color;
+    int mw = meta[3 * layer + 1], mh = meta[3 * layer + 2];
+    if (cellX < 0 || cellY < 0 || cellX >= mw || cellY >= mh || surface < 0 || surface >= 4) return color;
+    int slot = decalSlots[(meta[3 * layer] + cellY * mw + cellX) * 4 + surface];
+    int atlasCount = IP(15);
+    if (slot < 0 || slot >= atlasCount) return color;
+    int x = clamp((int)((u - floor(u)) * 128.0f), 0, 127), y = clamp((int)((v - floor(v)) * 128.0f), 0, 127);
+    int overlay = decalAtlas[slot * 16384 + y * 128 + x], alpha = (overlay >> 24) & 255;
+    if (alpha == 0) return color;
+    int r = ((color >> 16) & 255) + ((((overlay >> 16) & 255) - ((color >> 16) & 255)) * alpha) / 255;
+    int g = ((color >> 8) & 255) + ((((overlay >> 8) & 255) - ((color >> 8) & 255)) * alpha) / 255;
+    int b = (color & 255) + (((overlay & 255) - (color & 255)) * alpha) / 255;
+    return (r << 16) | (g << 8) | b;
 }
 
 int skyLerpGpu(int a, int b, float t)
@@ -462,6 +483,7 @@ Shade shadeOneRT(Hit h, float lx, float ly, float lz, float pathBefore, int tint
             baseCol = (IP(10) <= 0 || IP(11) <= 0) ? FLOOR_BASE_RT : sampleFloorTextureRT(h.x, h.y);
         else
             baseCol = (IP(12) <= 0 || IP(13) <= 0) ? CEILING_BASE_RT : sampleCeilingTextureRT(h.x, h.y);
+        baseCol = decalColorRT(baseCol, h.layer, (int)floor(h.x), (int)floor(h.y), isFloor != 0 ? 1 : 2, h.x, h.y);
         if (isFloor != 0 && tinted != 0) baseCol = tintStairsGpu(baseCol, h.x, h.y, h.layer);
         nx = 0; ny = 0; nz = isFloor != 0 ? 1 : -1;
         ao = planeOcclusionRT(h.layer, h.x, h.y);
@@ -476,6 +498,7 @@ Shade shadeOneRT(Hit h, float lx, float ly, float lz, float pathBefore, int tint
             baseCol = (IP(8) <= 0 || IP(9) <= 0 || DP(11) <= 0.0f) ? FINISH_BASE_RT : sampleFinishTextureRT(IP(8), IP(9), h);
         else
             baseCol = (IP(6) <= 0 || IP(7) <= 0 || DP(10) <= 0.0f) ? WALL_BASE_RT : sampleWallTextureRT(IP(6), IP(7), h);
+        baseCol = decalColorRT(baseCol, h.layer, h.cellX, h.cellY, finish != 0 ? 3 : 0, h.wallU, 1.0f - h.wallV);
         nx = h.side == 0 ? (h.dirX > 0 ? -1 : 1) : 0;
         ny = h.side == 1 ? (h.dirY > 0 ? -1 : 1) : 0;
         nz = 0;

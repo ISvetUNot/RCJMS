@@ -505,12 +505,12 @@ public final class VulkanComputeDevice implements ComputeDevice {
 
     private static int inputCount(String kernel) {
         return switch (kernel) {
-            case "dda_render" -> 9;
-            case "r3d_render" -> 12;
-            case "src_render" -> 11;
-            case "rm_render" -> 13;
-            case "mo_render" -> 12;
-            case "rt_render" -> 12;
+            case "dda_render" -> 11;
+            case "r3d_render" -> 14;
+            case "src_render" -> 13;
+            case "rm_render" -> 15;
+            case "mo_render" -> 14;
+            case "rt_render" -> 14;
             default -> throw new IllegalArgumentException("unknown Vulkan engine kernel: " + kernel);
         };
     }

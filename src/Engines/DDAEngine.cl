@@ -170,14 +170,33 @@
         if (quality == 0) return base;
         return sampleNearest(tex, tw, th, wx, wy, base);
     }
+    static int decalColorGpu(int color, __global const int* slots, __global const int* atlas, int atlasCount,
+                             __global const int* meta, int layer, int cellX, int cellY, int surface, float u, float v) {
+        if (atlasCount <= 0) return color;
+        int mw = meta[3 * layer + 1], mh = meta[3 * layer + 2];
+        if (cellX < 0 || cellY < 0 || cellX >= mw || cellY >= mh || surface < 0 || surface >= 4) return color;
+        int slot = slots[(meta[3 * layer] + cellY * mw + cellX) * 4 + surface];
+        if (slot < 0 || slot >= atlasCount) return color;
+        int x = clamp((int)((u - floor(u)) * 128.0f), 0, 127);
+        int y = clamp((int)((v - floor(v)) * 128.0f), 0, 127);
+        int overlay = atlas[slot * 16384 + y * 128 + x], alpha = (overlay >> 24) & 255;
+        if (alpha <= 0) return color;
+        int r = ((color >> 16) & 255) + ((((overlay >> 16) & 255) - ((color >> 16) & 255)) * alpha) / 255;
+        int g = ((color >> 8) & 255) + ((((overlay >> 8) & 255) - ((color >> 8) & 255)) * alpha) / 255;
+        int b = (color & 255) + (((overlay & 255) - (color & 255)) * alpha) / 255;
+        return (r << 16) | (g << 8) | b;
+    }
     static int shadeHit(Hit h, float lightDistance, int tinted, int quality, __global const int* maps, __global const int* meta,
                         __global const int* wallTex, int ww, int wh, __global const int* finishTex, int fw, int fh,
-                        __global const int* floorTex, int flw, int flh,__global const int* ceilTex, int clw, int clh, int sky, float skyTime) {
+                        __global const int* floorTex, int flw, int flh,__global const int* ceilTex, int clw, int clh,
+                        __global const int* decalSlots, __global const int* decalAtlas, int atlasCount, int sky, float skyTime) {
         if (!h.hit) return sky ? skyDirGpu(h.dirX, h.dirY, h.dirZ, skyTime) : CEILING_BASE;
         if (h.isPlane) {
             int isFloor = h.type == -1;
             if (!isFloor && sky) return skyDirGpu(h.dirX, h.dirY, h.dirZ, skyTime);
             int color = isFloor ? surfaceColorGpu(floorTex, flw, flh, h.x, h.y, FLOOR_BASE, quality) : surfaceColorGpu(ceilTex, clw, clh, h.x, h.y, CEILING_BASE, quality);
+            color = decalColorGpu(color, decalSlots, decalAtlas, atlasCount, meta, h.layer, (int)floor(h.x), (int)floor(h.y),
+                                  isFloor ? 1 : 2, h.x, h.y);
             if (isFloor && tinted) color = tintStairsGpu(color, h.x, h.y, h.layer, maps, meta);
             return applyBrightnessGpu(color, clamp(1.0f - h.distance / lightDistance, 0.05f, 1.0f));
         }
@@ -199,12 +218,16 @@
                 color = wallTex[ty * ww + max(0, tx)];
             }
         }
+        int cellX = (int)floor(h.x + h.dirX * 0.001f), cellY = (int)floor(h.y + h.dirY * 0.001f);
+        color = decalColorGpu(color, decalSlots, decalAtlas, atlasCount, meta, h.layer, cellX, cellY,
+                              finish ? 3 : 0, h.wallU, 1.0f - h.wallV);
         float brightness = clamp(1.0f - h.distance / lightDistance, 0.03f, 1.0f);
         if (h.side == 1) brightness *= 0.85f;
         return applyBrightnessGpu(color, brightness);
     }
     __kernel void dda_render(__global const int* maps, __global const int* grid, __global const int* meta, __global const int* portals,
                              __global const int* wallTex, __global const int* finishTex, __global const int* floorTex, __global const int* ceilTex,
+                             __global const int* decalSlots, __global const int* decalAtlas,
                              __global const float* camX, __global const float* dp, __global const int* ip, __global int* out)
     {
         int x = get_global_id(0), y = get_global_id(1);
@@ -223,5 +246,6 @@
         float inv = 1.0f / sqrt(rx * rx + ry * ry + rz * rz);
 
         Hit h = traceRay(playerX, playerY, cameraHeight, rx * inv, ry * inv, rz * inv, 0, floors, maps, meta, grid, portals, MAX_PRIMARY_STEPS);
-        out[y * W + x] = shadeHit(h, lightDistance, tinted, quality, maps, meta, wallTex, ip[5], ip[6], finishTex, ip[7], ip[8], floorTex, ip[9], ip[10], ceilTex, ip[11], ip[12], ip[13], dp[11]);
+        out[y * W + x] = shadeHit(h, lightDistance, tinted, quality, maps, meta, wallTex, ip[5], ip[6], finishTex, ip[7], ip[8],
+                                  floorTex, ip[9], ip[10], ceilTex, ip[11], ip[12], decalSlots, decalAtlas, ip[14], ip[13], dp[11]);
     }

@@ -12,17 +12,19 @@
     #define RC_FINISH_BASE 0x33FF66
     #define MAPARGS __global const int* maps, __global const int* grid, __global const int* meta, __global const int* portals
     #define MAPCALL maps, grid, meta, portals
-    #define TEXARGS __global const int* wallTex, int ww, int wh, __global const int* finishTex, int fw, int fh, __global const int* floorTex, int flw, int flh, __global const int* ceilTex, int clw, int clh
-    #define TEXCALL wallTex, ww, wh, finishTex, fw, fh, floorTex, flw, flh, ceilTex, clw, clh
+    #define TEXARGS __global const int* wallTex, int ww, int wh, __global const int* finishTex, int fw, int fh, __global const int* floorTex, int flw, int flh, __global const int* ceilTex, int clw, int clh, __global const int* decalSlots, __global const int* decalAtlas, int atlasCount
+    #define TEXCALL wallTex, ww, wh, finishTex, fw, fh, floorTex, flw, flh, ceilTex, clw, clh, decalSlots, decalAtlas, atlasCount
 
     typedef struct { float x, y, dx, dy; int layer, hops; } Ray;
-    typedef struct { int kind, type, side, layer; float u, frac, hx, hy, dist, dx, dy, dz; } Hit;
+    typedef struct { int kind, type, side, layer, cellX, cellY; float u, frac, hx, hy, dist, dx, dy, dz; } Hit;
     static Hit withDirRC(Hit h, float dx, float dy, float dz) { h.dx = dx; h.dy = dy; h.dz = dz; return h; }
     typedef struct {
         int segCount, finCount, wallSide, segLayer[RC_MAX_SEG], finSide[RC_MAX_FIN];
         float segStartDist[RC_MAX_SEG], segStartX[RC_MAX_SEG], segStartY[RC_MAX_SEG], segDirX[RC_MAX_SEG], segDirY[RC_MAX_SEG];
         float finDist[RC_MAX_FIN], finU[RC_MAX_FIN];
         float wallDist, wallU, exitD;
+        int wallCellX, wallCellY, wallLayer;
+        int finCellX[RC_MAX_FIN], finCellY[RC_MAX_FIN], finLayer[RC_MAX_FIN];
     } Column;
 
     static int applyBrightnessRC(int color, float b) {
@@ -54,6 +56,21 @@
         int tx = min((int)(fx * tw), tw - 1);
         int ty = min((int)(fy * th), th - 1);
         return tex[ty * tw + tx];
+    }
+    static int decalColorRC(int color, __global const int* slots, __global const int* atlas, int atlasCount,
+                            __global const int* meta, int layer, int cellX, int cellY, int surface, float u, float v) {
+        if (atlasCount <= 0) return color;
+        int mw = meta[3 * layer + 1], mh = meta[3 * layer + 2];
+        if (cellX < 0 || cellY < 0 || cellX >= mw || cellY >= mh || surface < 0 || surface >= 4) return color;
+        int slot = slots[(meta[3 * layer] + cellY * mw + cellX) * 4 + surface];
+        if (slot < 0 || slot >= atlasCount) return color;
+        int x = clamp((int)((u - floor(u)) * 128.0f), 0, 127), y = clamp((int)((v - floor(v)) * 128.0f), 0, 127);
+        int overlay = atlas[slot * 16384 + y * 128 + x], alpha = (overlay >> 24) & 255;
+        if (alpha == 0) return color;
+        int r = ((color >> 16) & 255) + ((((overlay >> 16) & 255) - ((color >> 16) & 255)) * alpha) / 255;
+        int g = ((color >> 8) & 255) + ((((overlay >> 8) & 255) - ((color >> 8) & 255)) * alpha) / 255;
+        int b = (color & 255) + (((overlay & 255) - (color & 255)) * alpha) / 255;
+        return (r << 16) | (g << 8) | b;
     }
     static void warpPortalRC(__global const int* P, float hitX, float hitY, float dirX, float dirY, float* outX, float* outY, float* outDX, float* outDY) {
         float nax = P[2], nay = P[3], mbx = P[6], mby = P[7];
@@ -96,6 +113,7 @@
         s.x = px; s.y = py; s.dx = ux; s.dy = uy; s.layer = 0; s.hops = 0;
         c->segCount = 0; c->finCount = 0; c->wallSide = 0; c->wallU = 0.0f;
         c->wallDist = INFINITY; c->exitD = INFINITY;
+        c->wallCellX = c->wallCellY = -1; c->wallLayer = 0;
         addSegRC(c, 0.0f, &s);
         float dist = 0.0f;
         int cx = (int)floor(s.x), cy = (int)floor(s.y);
@@ -127,17 +145,18 @@
                 float u = side == 0 ? s.y - floor(s.y) : s.x - floor(s.x);
                 if ((side == 0 && s.dx < 0) || (side == 1 && s.dy > 0)) u = 1.0f - u;
                 u = clamp(u, 0.0f, 0.999999f);
-                if (type == 1) { c->wallDist = dist; c->wallU = u; c->wallSide = side; return; }
+                if (type == 1) { c->wallDist = dist; c->wallU = u; c->wallSide = side; c->wallCellX = cx; c->wallCellY = cy; c->wallLayer = s.layer; return; }
                 if (c->finCount < RC_MAX_FIN) {
                     int k = c->finCount++;
                     c->finDist[k] = dist; c->finU[k] = u; c->finSide[k] = side;
+                    c->finCellX[k] = cx; c->finCellY[k] = cy; c->finLayer[k] = s.layer;
                 }
             }
         }
     }
     static Hit columnHitRC(Column* c, float z0, float sigma) {
         Hit h;
-        h.kind = 0; h.type = 0; h.side = 0; h.layer = 0; h.u = 0.0f; h.frac = 0.0f; h.hx = 0.0f; h.hy = 0.0f; h.dist = 0.0f;
+        h.kind = 0; h.type = 0; h.side = 0; h.layer = 0; h.cellX = 0; h.cellY = 0; h.u = 0.0f; h.frac = 0.0f; h.hx = 0.0f; h.hy = 0.0f; h.dist = 0.0f;
         float scale = sqrt(1.0f + sigma * sigma);
         float planeD = sigma < 0 ? z0 / -sigma : (sigma > 0 ? (1.0f - z0) / sigma : INFINITY);
         int floorPlane = sigma < 0;
@@ -148,6 +167,7 @@
             float z = z0 + sigma * d;
             if (z <= 0.5f) {
                 h.kind = RC_HIT_WALL; h.type = 2; h.side = c->finSide[k]; h.u = c->finU[k];
+                h.cellX = c->finCellX[k]; h.cellY = c->finCellY[k]; h.layer = c->finLayer[k];
                 h.dist = d * scale;
                 h.frac = clamp((0.5f - z) / 0.5f, 0.0f, 0.999999f);
                 return h;
@@ -156,6 +176,7 @@
         if (c->wallDist < planeD && c->wallDist < c->exitD) {
             float z = z0 + sigma * c->wallDist;
             h.kind = RC_HIT_WALL; h.type = 1; h.side = c->wallSide; h.u = c->wallU;
+            h.cellX = c->wallCellX; h.cellY = c->wallCellY; h.layer = c->wallLayer;
             h.dist = c->wallDist * scale;
             h.frac = clamp(1.0f - z, 0.0f, 0.999999f);
             return h;
@@ -175,7 +196,7 @@
     }
     static Hit marchExactRC(float x, float y, float z, float dx, float dy, float dz, int floors, float maxDistance, MAPARGS) {
         Hit h;
-        h.kind = 0; h.type = 0; h.side = 0; h.layer = 0; h.u = 0.0f; h.frac = 0.0f; h.hx = 0.0f; h.hy = 0.0f; h.dist = 0.0f;
+        h.kind = 0; h.type = 0; h.side = 0; h.layer = 0; h.cellX = 0; h.cellY = 0; h.u = 0.0f; h.frac = 0.0f; h.hx = 0.0f; h.hy = 0.0f; h.dist = 0.0f;
         Ray s;
         s.x = x; s.y = y; s.dx = dx; s.dy = dy; s.layer = 0; s.hops = 0;
         float hl = sqrt(dx * dx + dy * dy);
@@ -236,6 +257,7 @@
             float wallH = type == 2 ? 0.5f : 1.0f;
             if ((type == 1 || type == 2) && zc <= wallH) {
                 h.kind = RC_HIT_WALL; h.type = type; h.side = side; h.layer = s.layer;
+                h.cellX = cx; h.cellY = cy;
                 h.dist = d * scale;
                 float u = side == 0 ? s.y - floor(s.y) : s.x - floor(s.x);
                 if ((side == 0 && s.dx < 0) || (side == 1 && s.dy > 0)) u = 1 - u;
@@ -259,6 +281,8 @@
                 color = tex[ty * tw + tx];
             }
             else color = finish ? RC_FINISH_BASE : RC_WALL_BASE;
+            color = decalColorRC(color, decalSlots, decalAtlas, atlasCount, meta, h.layer, h.cellX, h.cellY,
+                                 finish ? 3 : 0, h.u, h.frac);
             float b = clamp(1.0f - h.dist / light, 0.03f, 1.0f);
             if (h.side == 1) b *= 0.85f;
             return applyBrightnessRC(color, b);
@@ -266,17 +290,20 @@
         int isFloor = h.kind == RC_HIT_FLOOR;
         if (!isFloor && sky) return skyDirGpu(h.dx, h.dy, h.dz, skyTime);
         int color = isFloor ? sampleNearestRC(floorTex, flw, flh, h.hx, h.hy, RC_FLOOR_BASE) : sampleNearestRC(ceilTex, clw, clh, h.hx, h.hy, RC_CEIL_BASE);
+        color = decalColorRC(color, decalSlots, decalAtlas, atlasCount, meta, h.layer, (int)floor(h.hx), (int)floor(h.hy),
+                             isFloor ? 1 : 2, h.hx, h.hy);
         if (isFloor && tinted) color = tintStairsRC(color, h.hx, h.hy, h.layer, maps, meta);
         float b = clamp(1.0f - h.dist / light, 0.05f, 1.0f);
         return applyBrightnessRC(color, b);
     }
     __kernel void src_render(MAPARGS, __global const int* wallTex, __global const int* finishTex, __global const int* floorTex,  __global const int* ceilTex,
+                             __global const int* decalSlots, __global const int* decalAtlas,
                              __global const float* camX, __global const float* dp, __global const int* ip, __global int* out) {
         int x = get_global_id(0), y0 = get_global_id(1);
         int W = ip[0], H = ip[1], floors = ip[2], tinted = ip[3];
         int ww = ip[4], wh = ip[5], fw = ip[6], fh = ip[7], flw = ip[8], flh = ip[9], clw = ip[10], clh = ip[11];
         int mode = ip[12];
-        int sky = ip[13]; float skyTime = dp[12];
+        int sky = ip[13], atlasCount = ip[14]; float skyTime = dp[12];
         if (x >= W) return;
         float playerX = dp[0], playerY = dp[1], camZ = dp[2];
         float dirX = dp[3], dirY = dp[4], planeLength = dp[5];

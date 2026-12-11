@@ -1166,6 +1166,8 @@ public final class MoriartyEngine implements RenderEngine {
         if (hit.isPlane) {
             boolean floor = hit.type == -1;
             base = planeColor(floor ? fr.floorTexture : fr.ceilingTexture, hit.x, hit.y, floor ? floorBaseColor : ceilingBaseColor);
+            base = fr.decalFrame.applyAt(base, hit.map, floor ? DecalSystem.FLOOR : DecalSystem.CEILING, hit.x, hit.y,
+                    hit.x - Math.floor(hit.x), hit.y - Math.floor(hit.y));
             if (floor && hasFloors(fr)) base = tintStairs(base, hit.x, hit.y, hit.map);
             nx = 0; ny = 0; nz = floor ? 1 : -1;
             ao = occlusionMarch(data, hit.x, hit.y, hit.z, nx, ny, nz);
@@ -1175,6 +1177,8 @@ public final class MoriartyEngine implements RenderEngine {
         } else {
             boolean finish = hit.type == 2;
             base = sampleWallTexture(finish ? fr.finishTexture : fr.wallTexture, hit);
+            base = fr.decalFrame.applyWall(base, hit.map, finish ? DecalSystem.FINISH : DecalSystem.WALLS,
+                    hit.x, hit.y, hit.dirX, hit.dirY, hit.wallU, 1.0 - hit.wallV);
             if (hit.curved) {
                 nx = hit.nrmX;
                 ny = hit.nrmY;
@@ -1341,9 +1345,9 @@ public final class MoriartyEngine implements RenderEngine {
         private final String source = Project.Gpu.KernelSource.load(MoriartyEngine.class, SkyCeiling.GPU_SOURCE);
         private final GpuBackend backend;
         private final GpuProgram primary, shade, columns;
-        private GpuProgram.Buffer maps, grid, meta, corners, sdf, portals, colBuf, kind, dist, wall, finish, floor, ceil, dp, ip, out;
-        private int[] wallSrc, finishSrc, floorSrc, ceilSrc;
-        private static final int DP_COUNT = 10, IP_COUNT = 19, COL_FLOATS = 35;
+        private GpuProgram.Buffer maps, grid, meta, corners, sdf, portals, colBuf, kind, dist, wall, finish, floor, ceil, decalSlots, decalAtlas, dp, ip, out;
+        private int[] wallSrc, finishSrc, floorSrc, ceilSrc, decalSlotsSrc, decalAtlasSrc;
+        private static final int DP_COUNT = 10, IP_COUNT = 20, COL_FLOATS = 35;
         private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
         private static final java.util.IdentityHashMap<int[][], MapData> mapDataCache = new java.util.IdentityHashMap<>();
         private Object[] worldKey = new Object[0];
@@ -1382,7 +1386,7 @@ public final class MoriartyEngine implements RenderEngine {
                     renderFrame.floorTexture.width(), renderFrame.floorTexture.height(),
                     renderFrame.ceilingTexture.width(), renderFrame.ceilingTexture.height(),
                     q, AO_SAMPLES[q], REFLECTION_DEPTH[q], REFLECTION_STEPS[q], EDGE_GRID[q],
-                    renderFrame.cameraPitch == 0 ? 1 : 0, renderFrame.skyCeiling ? 1 : 0
+                    renderFrame.cameraPitch == 0 ? 1 : 0, renderFrame.skyCeiling ? 1 : 0, renderFrame.decalFrame.atlasSlotCount()
             };
         }
         private boolean tryRenderLocked(RenderFrame renderFrame) {
@@ -1437,14 +1441,24 @@ public final class MoriartyEngine implements RenderEngine {
             ceil = ensure(ceil, 4L * renderFrame.ceilingTexture.pixels().length);
             if (ceil != before || renderFrame.ceilingTexture.pixels() != ceilSrc) { ceilSrc = renderFrame.ceilingTexture.pixels(); shade.write(ceil, ceilSrc, ceilSrc.length); }
 
+            int[] slots = renderFrame.decalFrame.surfaceSlots(), atlas = renderFrame.decalFrame.atlas();
+            before = decalSlots;
+            decalSlots = ensure(decalSlots, 4L * slots.length);
+            if (decalSlots != before || slots != decalSlotsSrc) { decalSlotsSrc = slots; if (slots.length > 0) shade.write(decalSlots, slots, slots.length); }
+            before = decalAtlas;
+            decalAtlas = ensure(decalAtlas, 4L * atlas.length);
+            if (decalAtlas != before || atlas != decalAtlasSrc) { decalAtlasSrc = atlas; if (atlas.length > 0) shade.write(decalAtlas, atlas, atlas.length); }
+
             if (backend == GpuBackend.OPENCL) {
                 int edgeGrid = EDGE_GRID[Math.clamp(cfgQuality, 0, 2)];
                 colBuf = ensure(colBuf, 4L * width * (1 + edgeGrid) * COL_FLOATS);
                 if (renderFrame.cameraPitch == 0) columns.run(width * (1 + edgeGrid), 1, maps, grid, meta, corners, sdf, portals, colBuf, dp, ip);
                 if (edgeGrid > 1) primary.run(width, height, maps, grid, meta, corners, sdf, portals, colBuf, kind, dist, dp, ip);
-                shade.run(width, height, maps, grid, meta, corners, sdf, portals, wall, finish, floor, ceil, colBuf, kind, dist, out, dp, ip);
+                shade.run(width, height, maps, grid, meta, corners, sdf, portals, wall, finish, floor, ceil,
+                        decalSlots, decalAtlas, colBuf, kind, dist, out, dp, ip);
             } else {
-                shade.run(width, height, maps, grid, meta, corners, sdf, portals, wall, finish, floor, ceil, dp, ip, out);
+                shade.run(width, height, maps, grid, meta, corners, sdf, portals, wall, finish, floor, ceil,
+                        decalSlots, decalAtlas, dp, ip, out);
             }
             shade.read(out, renderFrame.renderPixels, count);
         }

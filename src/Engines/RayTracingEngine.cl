@@ -6,7 +6,7 @@
     #define FINISH_BASE 0x33FF66
 
     typedef struct {
-        int hit, isPlane, type, side, layer;
+        int hit, isPlane, type, side, layer, cellX, cellY;
         float distance, wallU, wallV, x, y, z, dirX, dirY, dirZ;
     } Hit;
 
@@ -30,12 +30,12 @@
                         __global const int* grid, __global const int* portals, int maxSteps) {
         Hit r;
         r.hit = 0; r.isPlane = 0; r.type = 0; r.side = 0; r.layer = startLayer;
-        r.distance = 0; r.wallU = 0; r.wallV = 0; r.x = 0; r.y = 0;
+        r.distance = 0; r.wallU = 0; r.wallV = 0; r.x = 0; r.y = 0; r.cellX = 0; r.cellY = 0;
 
         float totalDistance = 0;
         int hops = 0, steps = 0;
         float wallT = INFINITY;
-        int wallType = 0, wallSide = 0;
+        int wallType = 0, wallSide = 0, wallCellX = 0, wallCellY = 0;
         int rayLayer = startLayer;
         int finished = 0;
 
@@ -91,7 +91,7 @@
 
                 float candidateZ = oz + rz * candidateT;
                 if (candidateZ >= 0.0f && candidateZ <= wallHeightFor(type)) {
-                    wallT = candidateT; wallType = type; wallSide = side;
+                    wallT = candidateT; wallType = type; wallSide = side; wallCellX = mapX; wallCellY = mapY;
                     finished = 1;
                     break;
                 }
@@ -118,6 +118,7 @@
             r.dirX = rx; r.dirY = ry; r.dirZ = rz;
             r.type = wallType;
             r.side = wallSide;
+            r.cellX = wallCellX; r.cellY = wallCellY;
             float wallU = wallSide == 0 ? hy : hx;
             wallU -= floor(wallU);
             if ((wallSide == 0 && rx < 0) || (wallSide == 1 && ry > 0)) wallU = 1.0f - wallU;
@@ -134,6 +135,7 @@
             r.dirX = rx; r.dirY = ry; r.dirZ = rz;
             r.type = planeType;
             r.side = 0;
+            r.cellX = (int)floor(r.x); r.cellY = (int)floor(r.y);
         }
         return r;
     }
@@ -166,6 +168,21 @@
         int tx = min((int)(fracX * tw), tw - 1);
         int ty = min((int)(fracY * th), th - 1);
         return tex[ty * tw + tx];
+    }
+    static int decalColorRT(int color, __global const int* slots, __global const int* atlas, int atlasCount,
+                            __global const int* meta, int layer, int cellX, int cellY, int surface, float u, float v) {
+        if (atlasCount <= 0) return color;
+        int mw = meta[3 * layer + 1], mh = meta[3 * layer + 2];
+        if (cellX < 0 || cellY < 0 || cellX >= mw || cellY >= mh || surface < 0 || surface >= 4) return color;
+        int slot = slots[(meta[3 * layer] + cellY * mw + cellX) * 4 + surface];
+        if (slot < 0 || slot >= atlasCount) return color;
+        int x = clamp((int)((u - floor(u)) * 128.0f), 0, 127), y = clamp((int)((v - floor(v)) * 128.0f), 0, 127);
+        int overlay = atlas[slot * 16384 + y * 128 + x], alpha = (overlay >> 24) & 255;
+        if (alpha == 0) return color;
+        int r = ((color >> 16) & 255) + ((((overlay >> 16) & 255) - ((color >> 16) & 255)) * alpha) / 255;
+        int g = ((color >> 8) & 255) + ((((overlay >> 8) & 255) - ((color >> 8) & 255)) * alpha) / 255;
+        int b = (color & 255) + (((overlay & 255) - (color & 255)) * alpha) / 255;
+        return (r << 16) | (g << 8) | b;
     }
     #define FLOOR_BASE_RT 0xD3AF63
     #define CEILING_BASE_RT 0x816E1E
@@ -237,7 +254,8 @@
     static int sampleFloorCeilRT(__global const int* tex, int tw, int th, float wx, float wy, int base) { return sampleNearest(tex, tw, th, wx, wy, base); }
     static Shade shadeOneRT(Hit h, float lx, float ly, float lz, float pathBefore, __global const int* maps, __global const int* meta,
                             __global const int* wallTex, int ww, int wh, __global const int* finishTex, int fw, int fh, __global const int* floorTex, int flw, int flh,
-                            __global const int* ceilTex, int clw, int clh, __global const float* sdfW, __global const float* sdfF, __global const int* sm,
+                            __global const int* ceilTex, int clw, int clh, __global const int* decalSlots, __global const int* decalAtlas, int atlasCount,
+                            __global const float* sdfW, __global const float* sdfF, __global const int* sm,
                             __global const float* lut, int tinted, int sky, float skyTime) {
         Shade s;
         float llen = sqrt(lx * lx + ly * ly + lz * lz);
@@ -251,6 +269,8 @@
             int isFloor = h.type == -1;
             if (!isFloor && sky) { s.lit = skyDirGpu(h.dirX, h.dirY, h.dirZ, skyTime); s.refl = 0; s.dist = 0; s.nx = 0; s.ny = 0; s.nz = 1; return s; }
             base = isFloor ? sampleFloorCeilRT(floorTex, flw, flh, h.x, h.y, FLOOR_BASE_RT) : sampleFloorCeilRT(ceilTex, clw, clh, h.x, h.y, CEILING_BASE_RT);
+            base = decalColorRT(base, decalSlots, decalAtlas, atlasCount, meta, h.layer, (int)floor(h.x), (int)floor(h.y),
+                                isFloor ? 1 : 2, h.x, h.y);
             if (isFloor && tinted) base = tintStairsGpu(base, h.x, h.y, h.layer, maps, meta);
             nx = 0; ny = 0; nz = isFloor ? 1 : -1;
             ao = planeOcclusionRT(sdfW, sdfF, sm, h.layer, h.x, h.y);
@@ -261,6 +281,8 @@
         else {
             int finish = h.type == 2;
             base = finish ? sampleWallRT(finishTex, fw, fh, h, 1) : sampleWallRT(wallTex, ww, wh, h, 0);
+            base = decalColorRT(base, decalSlots, decalAtlas, atlasCount, meta, h.layer, h.cellX, h.cellY,
+                                finish ? 3 : 0, h.wallU, 1.0f - h.wallV);
             nx = h.side == 0 ? (h.dirX > 0 ? -1 : 1) : 0;
             ny = h.side == 1 ? (h.dirY > 0 ? -1 : 1) : 0;
             nz = 0;
@@ -308,6 +330,7 @@
 
     __kernel void rt_render(__global const int* maps, __global const int* grid, __global const int* meta, __global const int* portals,
                             __global const int* wallTex, __global const int* finishTex, __global const int* floorTex, __global const int* ceilTex,
+                            __global const int* decalSlots, __global const int* decalAtlas,
                             __global const float* sdfW, __global const float* sdfF, __global const int* sm, __global const float* lut,
                             __global const float* dp, __global const int* ip,__global int* out){
         int x = get_global_id(0), y = get_global_id(1);
@@ -315,7 +338,7 @@
         if (x >= W || y >= H) return;
 
         float px = dp[0], py = dp[1], pz = dp[2];
-        int sky = ip[14]; float skyTime = dp[9];
+        int sky = ip[14], atlasCount = ip[15]; float skyTime = dp[9];
         float dirX = dp[3], dirY = dp[4], cp = dp[5], sp = dp[6], tanHalfFov = dp[7], verticalTan = dp[8];
 
         float sx = ((x + 0.5f) / W * 2.0f - 1.0f) * tanHalfFov;
@@ -338,7 +361,8 @@
         int depthLeft = depthMax;
         for (int k = 0; ; k++) {
             Shade s = shadeOneRT(cur, lx, ly, lz, pathBefore, maps, meta, wallTex, ip[6], ip[7], finishTex, ip[8], ip[9],
-                                 floorTex, ip[10], ip[11], ceilTex, ip[12], ip[13], sdfW, sdfF, sm, lut, tinted, sky, skyTime);
+                                 floorTex, ip[10], ip[11], ceilTex, ip[12], ip[13], decalSlots, decalAtlas, atlasCount,
+                                 sdfW, sdfF, sm, lut, tinted, sky, skyTime);
             lits[k] = s.lit;
             refls[k] = s.refl;
             count = k + 1;

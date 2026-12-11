@@ -202,6 +202,7 @@ public final class RayMarchingEngine  implements RenderEngine {
             if (dWall < RM_HIT && dist > RM_HIT && approaching) {
                 resolveWallFace(rayState);
                 columnRay.wallDist = dist; columnRay.wallTexU = rayState.hitU; columnRay.wallSide = rayState.hitSide;
+                columnRay.wallCellX = rayState.hitCellX; columnRay.wallCellY = rayState.hitCellY; columnRay.wallMap = rayState.map;
                 return;
             }
             if (dFinish < RM_HIT && dist > RM_HIT) {
@@ -209,6 +210,7 @@ public final class RayMarchingEngine  implements RenderEngine {
                     resolveWallFace(rayState);
                     int k = columnRay.finCount++;
                     columnRay.finishDist[k] = dist; columnRay.finishTexU[k] = rayState.hitU; columnRay.finishSide[k] = rayState.hitSide;
+                    columnRay.finishCellX[k] = rayState.hitCellX; columnRay.finishCellY[k] = rayState.hitCellY; columnRay.finishMap[k] = rayState.map;
                 }
                 inFinish = true;
             }
@@ -238,6 +240,7 @@ public final class RayMarchingEngine  implements RenderEngine {
             double z = z0 + sigma * d;
             if (z <= 0.5) {
                 rayState.hitKind = HIT_WALL; rayState.hitType = 2; rayState.hitSide = columnRay.finishSide[k]; rayState.hitU = columnRay.finishTexU[k];
+                rayState.hitCellX = columnRay.finishCellX[k]; rayState.hitCellY = columnRay.finishCellY[k]; rayState.map = columnRay.finishMap[k];
                 rayState.hitDist = d * scale;
                 rayState.hitFrac = Math.clamp((0.5 - z) / 0.5, 0.0, 0.999999);
                 return shadeMarch(renderFrame, rayState, lightDistance);
@@ -246,6 +249,7 @@ public final class RayMarchingEngine  implements RenderEngine {
         if (columnRay.wallDist < planeD && columnRay.wallDist < columnRay.exitD) {
             double z = z0 + sigma * columnRay.wallDist;
             rayState.hitKind = HIT_WALL; rayState.hitType = 1; rayState.hitSide = columnRay.wallSide; rayState.hitU = columnRay.wallTexU;
+            rayState.hitCellX = columnRay.wallCellX; rayState.hitCellY = columnRay.wallCellY; rayState.map = columnRay.wallMap;
             rayState.hitDist = columnRay.wallDist * scale;
             rayState.hitFrac = Math.clamp(1.0 - z, 0.0, 0.999999);
             return shadeMarch(renderFrame, rayState, lightDistance);
@@ -335,7 +339,7 @@ public final class RayMarchingEngine  implements RenderEngine {
         double totalDistance = 0;
         int hops = 0, steps = 0;
         double wallT = Double.POSITIVE_INFINITY;
-        int wallType = 0, wallSide = 0;
+        int wallType = 0, wallSide = 0, wallCellX = 0, wallCellY = 0;
         int[][] rayMap = startMap;
         PortalData rayPortals = startPortals;
 
@@ -398,6 +402,7 @@ public final class RayMarchingEngine  implements RenderEngine {
                 if (candidateZ >= 0.0 && candidateZ <= wallHeightForType(type)) {
                     wallT = candidateT;
                     wallType = type;
+                    wallCellX = mapX; wallCellY = mapY;
                     wallSide = side;
                     break segments;
                 }
@@ -422,6 +427,7 @@ public final class RayMarchingEngine  implements RenderEngine {
             result.z = Math.clamp(oz + rz * wallT, 0.0, wallHeight);
             result.type = wallType;
             result.side = wallSide;
+            result.cellX = wallCellX; result.cellY = wallCellY;
             result.dirX = rx; result.dirY = ry; result.dirZ = rz;
 
             double wallU = wallSide == 0 ? result.y : result.x;
@@ -459,6 +465,8 @@ public final class RayMarchingEngine  implements RenderEngine {
         if (isSolidCell(rayState.map, cx, cy - 1) && fy < best) { best = fy; face = 2; }
         if (isSolidCell(rayState.map, cx, cy + 1) && 1 - fy < best) { best = 1 - fy; face = 3; }
         int side = face >= 2 ? 1 : 0;
+        rayState.hitCellX = face == 0 ? cx - 1 : face == 1 ? cx + 1 : cx;
+        rayState.hitCellY = face == 2 ? cy - 1 : face == 3 ? cy + 1 : cy;
         double u = side == 0 ? fy : fx;
         if ((side == 0 && rayState.dx < 0) || (side == 1 && rayState.dy > 0)) u = 1 - u;
         rayState.hitSide = side;
@@ -682,6 +690,8 @@ public final class RayMarchingEngine  implements RenderEngine {
                 color = texture.pixels()[ty * texture.width() + tx];
             }
             else color = finish ? finishBaseColor : wallBaseColor;
+            color = renderFrame.decalFrame.apply(color, rayState.map, rayState.hitCellX, rayState.hitCellY,
+                    finish ? DecalSystem.FINISH : DecalSystem.WALLS, rayState.hitU, rayState.hitFrac);
             double brightness = Math.clamp(1.0 - rayState.hitDist / lightDistance, 0.03, 1.0);
             if (rayState.hitSide == 1) brightness *= 0.85;
             return applyBrightness(color, brightness);
@@ -689,6 +699,8 @@ public final class RayMarchingEngine  implements RenderEngine {
         boolean floor = rayState.hitKind == HIT_FLOOR;
         if (!floor && renderFrame.skyCeiling) return SkyCeiling.colorDir(rayState.dx, rayState.dy, rayState.dz, renderFrame.skyTime);
         int color = floor ? planeColor(renderFrame.floorTexture, rayState.hitX, rayState.hitY, floorBaseColor) : planeColor(renderFrame.ceilingTexture, rayState.hitX, rayState.hitY, ceilingBaseColor);
+        color = renderFrame.decalFrame.applyAt(color, rayState.map, floor ? DecalSystem.FLOOR : DecalSystem.CEILING,
+                rayState.hitX, rayState.hitY, rayState.hitX - Math.floor(rayState.hitX), rayState.hitY - Math.floor(rayState.hitY));
         if (floor && hasFloors(renderFrame)) color = tintStairs(color, rayState.hitX, rayState.hitY, rayState.map);
         double brightness = Math.clamp(1.0 - rayState.hitDist / lightDistance, 0.05, 1.0);
         return applyBrightness(color, brightness);
@@ -702,11 +714,15 @@ public final class RayMarchingEngine  implements RenderEngine {
             boolean floor = hit.type == -1;
             if (!floor && renderFrame.skyCeiling) return SkyCeiling.colorDir(hit.dirX, hit.dirY, hit.dirZ, renderFrame.skyTime);
             int color = floor ? planeFn.at(renderFrame.floorTexture, hit.x, hit.y, floorBaseColor) : planeFn.at(renderFrame.ceilingTexture, hit.x, hit.y, ceilingBaseColor);
+            color = renderFrame.decalFrame.applyAt(color, hit.map, floor ? DecalSystem.FLOOR : DecalSystem.CEILING, hit.x, hit.y,
+                    hit.x - Math.floor(hit.x), hit.y - Math.floor(hit.y));
             if (floor && hasFloors(renderFrame)) color = tintStairs(color, hit.x, hit.y, hit.map);
             return applyBrightness(color, Math.clamp(1.0 - hit.distance / lightDistance, 0.05, 1.0));
         }
         boolean finish = hit.type == 2;
         int color = sampleWallTexture(finish ? renderFrame.finishTexture : renderFrame.wallTexture, hit);
+        color = renderFrame.decalFrame.apply(color, hit.map, hit.cellX, hit.cellY,
+                finish ? DecalSystem.FINISH : DecalSystem.WALLS, hit.wallU, 1.0 - hit.wallV);
         double brightness = Math.clamp(1.0 - hit.distance / lightDistance, 0.03, 1.0);
         if (hit.side == 1) brightness *= 0.85;
         return applyBrightness(color, brightness);
@@ -924,7 +940,7 @@ public final class RayMarchingEngine  implements RenderEngine {
         int[][] map;
         PortalData portals;
         SDFField field;
-        int hops, hitKind, hitType, hitSide;
+        int hops, hitKind, hitType, hitSide, hitCellX, hitCellY;
         boolean hyp, exhausted;
 
         void resetHyp(double x0, double y0, double z0, double[] ray, int[][] m, SDFField sdfField) {
@@ -935,7 +951,7 @@ public final class RayMarchingEngine  implements RenderEngine {
             hypZ0 = z0;
             floorD = hypFloorDistance(z0, slope, L);
             ceilD = hypCeilDistance(z0, slope, L);
-            dist = 0; map = m; portals = null; field = sdfField; hops = 0; hitKind = 0;
+            dist = 0; map = m; portals = null; field = sdfField; hops = 0; hitKind = 0; hitCellX = hitCellY = -1;
             hyp = true; exhausted = false;
         }
         void reset(double x0, double y0, double z0, double rx, double ry, double rz, int[][] m, PortalData portalData, SDFField sdfField) {
@@ -948,6 +964,7 @@ public final class RayMarchingEngine  implements RenderEngine {
             field = sdfField;
             hops = 0;
             hitKind = 0;
+            hitCellX = hitCellY = -1;
         }
     }
     private static final class ColumnRay {
@@ -959,15 +976,18 @@ public final class RayMarchingEngine  implements RenderEngine {
         final SDFField[] segDistField = new SDFField[MAX_SEG];
         final double[] finishDist = new double[MAX_FIN], finishTexU = new double[MAX_FIN];
         final int[] finishSide = new int[MAX_FIN];
+        final int[] finishCellX = new int[MAX_FIN], finishCellY = new int[MAX_FIN];
+        final int[][][] finishMap = new int[MAX_FIN][][];
         double wallDist, wallTexU;
-        int wallSide;
+        int wallSide, wallCellX, wallCellY;
+        int[][] wallMap;
         double exitD;
         final RayState ray = new RayState();
         boolean exhausted;
     }
     private static final class TraceHit {
         double x, y, z, distance;
-        int type, side;
+        int type, side, cellX, cellY;
         double wallU, wallV;
         double dirX, dirY, dirZ;
         boolean hit, isPlane, hyp;
@@ -980,6 +1000,7 @@ public final class RayMarchingEngine  implements RenderEngine {
         void reset() {
             x = y = z = distance = wallU = wallV = dirX = dirY = dirZ = hypSlope = 0; type = side = 0;
             hit = isPlane = hyp = false; map = null; portals = null;
+            cellX = cellY = -1;
             curved = false; nrmX = nrmY = 0;
         }
     }
@@ -988,12 +1009,12 @@ public final class RayMarchingEngine  implements RenderEngine {
     //region GPU Acceleration
     static final class Gpu {
         private final String source = Project.Gpu.KernelSource.load(RayMarchingEngine.class, SkyCeiling.GPU_SOURCE);
-        private static final int DP_COUNT = 12, IP_COUNT = 15;
+        private static final int DP_COUNT = 12, IP_COUNT = 16;
         private static final java.util.Map<GpuBackend, Gpu> instances = new java.util.EnumMap<>(GpuBackend.class);
         private final GpuBackend backend;
         private GpuProgram program;
-        private GpuProgram.Buffer maps, grid, meta, portals, fieldWall, fieldFinish, camX, dp, ip, out, wall, finish, floor, ceil;
-        private int[] wallSrc, finishSrc, floorSrc, ceilSrc;
+        private GpuProgram.Buffer maps, grid, meta, portals, fieldWall, fieldFinish, camX, dp, ip, out, wall, finish, floor, ceil, decalSlots, decalAtlas;
+        private int[] wallSrc, finishSrc, floorSrc, ceilSrc, decalSlotsSrc, decalAtlasSrc;
         private int[][][] fieldLayers = new int[0][][];
         private double[] fieldWallData = new double[0], fieldFinishData = new double[0];
         private int[] fieldOffset = new int[0], fieldCols = new int[0], fieldRows = new int[0];
@@ -1070,8 +1091,17 @@ public final class RayMarchingEngine  implements RenderEngine {
             ceil = ensure(ceil, 4L * renderFrame.ceilingTexture.pixels().length);
             if (ceil != before || renderFrame.ceilingTexture.pixels() != ceilSrc) { ceilSrc = renderFrame.ceilingTexture.pixels(); program.write(ceil, ceilSrc, ceilSrc.length); }
 
+            int[] slots = renderFrame.decalFrame.surfaceSlots(), atlas = renderFrame.decalFrame.atlas();
+            before = decalSlots;
+            decalSlots = ensure(decalSlots, 4L * slots.length);
+            if (decalSlots != before || slots != decalSlotsSrc) { decalSlotsSrc = slots; if (slots.length > 0) program.write(decalSlots, slots, slots.length); }
+            before = decalAtlas;
+            decalAtlas = ensure(decalAtlas, 4L * atlas.length);
+            if (decalAtlas != before || atlas != decalAtlasSrc) { decalAtlasSrc = atlas; if (atlas.length > 0) program.write(decalAtlas, atlas, atlas.length); }
+
             boolean columns = backend == GpuBackend.OPENCL && renderFrame.cameraPitch == 0;
-            program.run(width, columns ? 1 : height, maps, grid, meta, portals, fieldWall, fieldFinish, wall, finish, floor, ceil, camX, dp, ip, out);
+            program.run(width, columns ? 1 : height, maps, grid, meta, portals, fieldWall, fieldFinish, wall, finish, floor, ceil,
+                    decalSlots, decalAtlas, camX, dp, ip, out);
             program.read(out, renderFrame.renderPixels, width * height);
         }
         private GpuProgram.Buffer ensure(GpuProgram.Buffer current, long bytes) {
@@ -1130,7 +1160,7 @@ public final class RayMarchingEngine  implements RenderEngine {
                     renderFrame.ceilingTexture.width(), renderFrame.ceilingTexture.height(),
                     renderFrame.cameraPitch == 0 ? 1 : 0,
                     cfgQuality == 0 ? 48 : cfgQuality == 1 ? 96 : 160,
-                    renderFrame.skyCeiling ? 1 : 0
+                    renderFrame.skyCeiling ? 1 : 0, renderFrame.decalFrame.atlasSlotCount()
             };
         }
         private static double[] cameraParams(RenderFrame renderFrame, int width, int height) {

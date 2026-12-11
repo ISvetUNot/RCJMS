@@ -295,6 +295,8 @@ public final class RayTracingEngine implements RenderEngine {
             boolean floor = hit.type == -1;
             if (!floor && fr.skyCeiling) return SkyCeiling.colorDir(hit.dirX, hit.dirY, hit.dirZ, fr.skyTime);
             base = sampleTexture(floor ? fr.floorTexture : fr.ceilingTexture, hit.x, hit.y, floor ? floorBaseColor : ceilingBaseColor);
+            base = fr.decalFrame.applyAt(base, hit.map, floor ? DecalSystem.FLOOR : DecalSystem.CEILING, hit.x, hit.y,
+                    hit.x - Math.floor(hit.x), hit.y - Math.floor(hit.y));
             if (floor && hasFloors(fr)) base = tintStairs(base, hit.x, hit.y, hit.map);
             nx = 0; ny = 0; nz = floor ? 1 : -1;
             ao = planeOcclusion(sdfFieldFor(hit.map), hit.x, hit.y);
@@ -305,6 +307,8 @@ public final class RayTracingEngine implements RenderEngine {
         else {
             boolean finish = hit.type == 2;
             base = sampleWallTexture(finish ? fr.finishTexture : fr.wallTexture, hit);
+            base = fr.decalFrame.applyWall(base, hit.map, finish ? DecalSystem.FINISH : DecalSystem.WALLS,
+                    hit.x, hit.y, hit.dirX, hit.dirY, hit.wallU, 1.0 - hit.wallV);
             nx = hit.side == 0 ? (hit.dirX > 0 ? -1 : 1) : 0;
             ny = hit.side == 1 ? (hit.dirY > 0 ? -1 : 1) : 0;
             nz = 0;
@@ -681,9 +685,9 @@ public final class RayTracingEngine implements RenderEngine {
         private ComputeDevice device;
         private Object[] sdfKey;
         private boolean lutUploaded;
-        private ComputeDevice.Buffer bMaps, bGrid, bMeta, bPortals, bWall, bFinish, bFloor, bCeil;
+        private ComputeDevice.Buffer bMaps, bGrid, bMeta, bPortals, bWall, bFinish, bFloor, bCeil, bDecalSlots, bDecalAtlas;
         private ComputeDevice.Buffer bSdfW, bSdfF, bSm, bLut, bOut;
-        private int[] wallSrc, finishSrc, floorSrc, ceilSrc;
+        private int[] wallSrc, finishSrc, floorSrc, ceilSrc, decalSlotsSrc, decalAtlasSrc;
 
         private Gpu(GpuBackend backend) { this.backend = backend; }
 
@@ -713,11 +717,11 @@ public final class RayTracingEngine implements RenderEngine {
                 catch (RuntimeException ignored) { }
             }
             device = null;
-            bMaps = bGrid = bMeta = bPortals = bWall = bFinish = bFloor = bCeil = null;
+            bMaps = bGrid = bMeta = bPortals = bWall = bFinish = bFloor = bCeil = bDecalSlots = bDecalAtlas = null;
             bSdfW = bSdfF = bSm = bLut = bOut = null;
             sdfKey = null;
             lutUploaded = false;
-            wallSrc = finishSrc = floorSrc = ceilSrc = null;
+            wallSrc = finishSrc = floorSrc = ceilSrc = decalSlotsSrc = decalAtlasSrc = null;
         }
 
         private void render(RenderFrame renderFrame) {
@@ -748,6 +752,9 @@ public final class RayTracingEngine implements RenderEngine {
             bFinish = ensure(bFinish, renderFrame.finishTexture.pixels().length, INT);
             bFloor = ensure(bFloor, renderFrame.floorTexture.pixels().length, INT);
             bCeil = ensure(bCeil, renderFrame.ceilingTexture.pixels().length, INT);
+            int[] decalSlots = renderFrame.decalFrame.surfaceSlots(), decalAtlas = renderFrame.decalFrame.atlas();
+            bDecalSlots = ensure(bDecalSlots, decalSlots.length, INT);
+            bDecalAtlas = ensure(bDecalAtlas, decalAtlas.length, INT);
             if (bOut == null || bOut.elements() != Math.max(1L, (long) width * height)) {
                 if (bOut != null) device.release(bOut);
                 bOut = device.outputBuffer((long) width * height);
@@ -778,8 +785,16 @@ public final class RayTracingEngine implements RenderEngine {
                 ceilSrc = renderFrame.ceilingTexture.pixels();
                 device.upload(bCeil, ceilSrc, ceilSrc.length);
             }
+            if (decalSlots != decalSlotsSrc) {
+                decalSlotsSrc = decalSlots;
+                if (decalSlots.length > 0) device.upload(bDecalSlots, decalSlots, decalSlots.length);
+            }
+            if (decalAtlas != decalAtlasSrc) {
+                decalAtlasSrc = decalAtlas;
+                if (decalAtlas.length > 0) device.upload(bDecalAtlas, decalAtlas, decalAtlas.length);
+            }
 
-            ComputeDevice.Buffer[] inputs = {bMaps, bGrid, bMeta, bPortals, bWall, bFinish, bFloor, bCeil, bSdfW, bSdfF, bSm, bLut};
+            ComputeDevice.Buffer[] inputs = {bMaps, bGrid, bMeta, bPortals, bWall, bFinish, bFloor, bCeil, bDecalSlots, bDecalAtlas, bSdfW, bSdfF, bSm, bLut};
             device.dispatch(width, height, inputs, bOut, ip, dp);
             device.download(bOut, renderFrame.renderPixels, width * height);
         }
@@ -847,7 +862,7 @@ public final class RayTracingEngine implements RenderEngine {
                     renderFrame.finishTexture.width(), renderFrame.finishTexture.height(),
                     renderFrame.floorTexture.width(), renderFrame.floorTexture.height(),
                     renderFrame.ceilingTexture.width(), renderFrame.ceilingTexture.height(),
-                    renderFrame.skyCeiling ? 1 : 0
+                    renderFrame.skyCeiling ? 1 : 0, renderFrame.decalFrame.atlasSlotCount()
             };
         }
 

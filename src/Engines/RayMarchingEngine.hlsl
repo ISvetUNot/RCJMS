@@ -84,21 +84,23 @@ static int skyDirGpu(float dx, float dy, float dz, float time) {
 #define RM_FINISH_BASE 0x33FF66
 #define WORLD StructuredBuffer<int>  maps, StructuredBuffer<int>  grid, StructuredBuffer<int>  meta, StructuredBuffer<int>  portals, StructuredBuffer<float>  fieldWall, StructuredBuffer<float>  fieldFinish
 #define WORLDCALL maps, grid, meta, portals, fieldWall, fieldFinish
-#define TEXARGS StructuredBuffer<int>  wallTex, int ww, int wh, StructuredBuffer<int>  finishTex, int fw, int fh, StructuredBuffer<int>  floorTex, int flw, int flh, StructuredBuffer<int>  ceilTex, int clw, int clh
-#define TEXCALL wallTex, ww, wh, finishTex, fw, fh, floorTex, flw, flh, ceilTex, clw, clh
+#define TEXARGS StructuredBuffer<int>  wallTex, int ww, int wh, StructuredBuffer<int>  finishTex, int fw, int fh, StructuredBuffer<int>  floorTex, int flw, int flh, StructuredBuffer<int>  ceilTex, int clw, int clh, StructuredBuffer<int> decalSlots, StructuredBuffer<int> decalAtlas, int atlasCount
+#define TEXCALL wallTex, ww, wh, finishTex, fw, fh, floorTex, flw, flh, ceilTex, clw, clh, decalSlots, decalAtlas, atlasCount
 
 typedef struct {
     float x, y, z, dx, dy, dz, dist, hitU, hitFrac, hitX, hitY, hitDist;
-    int layer, hops, hitKind, hitType, hitSide, exhausted, portalEntered;
+    int layer, hops, hitKind, hitType, hitSide, exhausted, portalEntered, hitCellX, hitCellY;
 } RS;
 typedef struct {
     int segCount, finCount, wallSide, exhausted, segLayer[RM_MAX_SEG], finSide[RM_MAX_FIN];
     float segStartDist[RM_MAX_SEG], segStartX[RM_MAX_SEG], segStartY[RM_MAX_SEG], segDirX[RM_MAX_SEG], segDirY[RM_MAX_SEG];
     float finDist[RM_MAX_FIN], finU[RM_MAX_FIN];
     float wallDist, wallU, exitD;
+    int wallCellX, wallCellY, wallLayer;
+    int finCellX[RM_MAX_FIN], finCellY[RM_MAX_FIN], finLayer[RM_MAX_FIN];
 } Col;
 typedef struct {
-    int hit, isPlane, type, side, layer;
+    int hit, isPlane, type, side, layer, cellX, cellY;
     float distance, x, y, z, wallU, wallV, dirX, dirY, dirZ;
 } TR;
 static int applyBrightnessRM(int color, float b) {
@@ -140,6 +142,21 @@ static int sampleNearestRM(StructuredBuffer<int>  tex, int tw, int th, float wx,
     int tx = min((int)(fx * tw), tw - 1);
     int ty = min((int)(fy * th), th - 1);
     return tex[ty * tw + tx];
+}
+static int decalColorRM(int color, StructuredBuffer<int> slots, StructuredBuffer<int> atlas, int atlasCount,
+                        StructuredBuffer<int> meta, int layer, int cellX, int cellY, int surface, float u, float v) {
+    if (atlasCount <= 0) return color;
+    int mw = meta[8 * layer + 1], mh = meta[8 * layer + 2];
+    if (cellX < 0 || cellY < 0 || cellX >= mw || cellY >= mh || surface < 0 || surface >= 4) return color;
+    int slot = slots[(meta[8 * layer] + cellY * mw + cellX) * 4 + surface];
+    if (slot < 0 || slot >= atlasCount) return color;
+    int x = clamp((int)((u - floor(u)) * 128.0f), 0, 127), y = clamp((int)((v - floor(v)) * 128.0f), 0, 127);
+    int overlay = atlas[slot * 16384 + y * 128 + x], alpha = (overlay >> 24) & 255;
+    if (alpha == 0) return color;
+    int r = ((color >> 16) & 255) + ((((overlay >> 16) & 255) - ((color >> 16) & 255)) * alpha) / 255;
+    int g = ((color >> 8) & 255) + ((((overlay >> 8) & 255) - ((color >> 8) & 255)) * alpha) / 255;
+    int b = (color & 255) + (((overlay & 255) - (color & 255)) * alpha) / 255;
+    return (r << 16) | (g << 8) | b;
 }
 static float sdfSampleRM(StructuredBuffer<float>  F, int off, int cols, int rows, float x, float y) {
     float gx = clamp(x * 8.0f, 0.0f, cols - 1.000001f), gy = clamp(y * 8.0f, 0.0f, rows - 1.000001f);
@@ -204,6 +221,8 @@ static RS resolveWallFaceRM(RS s, WORLD) {
     if (isSolidRM(WORLDCALL, s.layer, cx, cy - 1) && fy < best) { best = fy; face = 2; }
     if (isSolidRM(WORLDCALL, s.layer, cx, cy + 1) && 1 - fy < best) { best = 1 - fy; face = 3; }
     int side = face >= 2 ? 1 : 0;
+    s.hitCellX = face == 0 ? cx - 1 : face == 1 ? cx + 1 : cx;
+    s.hitCellY = face == 2 ? cy - 1 : face == 3 ? cy + 1 : cy;
     float u = side == 0 ? fy : fx;
     if ((side == 0 && s.dx < 0) || (side == 1 && s.dy > 0)) u = 1 - u;
     s.hitSide = side;
@@ -225,6 +244,8 @@ static int shadeMarchRM(RS s, float light, int tinted, int sky, float skyTime, W
             int ty = min((int)(s.hitFrac * th), th - 1);
             color = finish ? finishTex[ty * tw + tx] : wallTex[ty * tw + tx];
         } else color = finish ? RM_FINISH_BASE : RM_WALL_BASE;
+        color = decalColorRM(color, decalSlots, decalAtlas, atlasCount, meta, s.layer, s.hitCellX, s.hitCellY,
+                             finish ? 3 : 0, s.hitU, s.hitFrac);
         float b = clamp(1.0f - s.hitDist / light, 0.03f, 1.0f);
         if (s.hitSide == 1) b *= 0.85f;
         return applyBrightnessRM(color, b);
@@ -232,6 +253,8 @@ static int shadeMarchRM(RS s, float light, int tinted, int sky, float skyTime, W
     int isFloor = s.hitKind == 2;
     if (!isFloor && sky) return skyDirGpu(s.dx, s.dy, s.dz, skyTime);
     int color = isFloor ? sampleNearestRM(floorTex, flw, flh, s.hitX, s.hitY, RM_FLOOR_BASE) : sampleNearestRM(ceilTex, clw, clh, s.hitX, s.hitY, RM_CEIL_BASE);
+    color = decalColorRM(color, decalSlots, decalAtlas, atlasCount, meta, s.layer, (int)floor(s.hitX), (int)floor(s.hitY),
+                         isFloor ? 1 : 2, s.hitX, s.hitY);
     if (isFloor && tinted) color = tintStairsRM(color, s.hitX, s.hitY, s.layer, maps, meta);
     float b = clamp(1.0f - s.hitDist / light, 0.05f, 1.0f);
     return applyBrightnessRM(color, b);
@@ -239,12 +262,12 @@ static int shadeMarchRM(RS s, float light, int tinted, int sky, float skyTime, W
 static TR traceRayRM(float ox, float oy, float oz, float rx, float ry, float rz, int startLayer, int floors, WORLD) {
     TR r;
     r.hit = 0; r.isPlane = 0; r.type = 0; r.side = 0; r.layer = startLayer;
-    r.distance = 0; r.x = 0; r.y = 0; r.z = 0; r.wallU = 0; r.wallV = 0;
+    r.distance = 0; r.x = 0; r.y = 0; r.z = 0; r.wallU = 0; r.wallV = 0; r.cellX = 0; r.cellY = 0;
     int sw = meta[8 * startLayer + 1], sh = meta[8 * startLayer + 2];
     float totalDistance = 0.0f;
     int hops = 0, steps = 0;
     float wallT = 3.402823466e+38f;
-    int wallType = 0, wallSide = 0;
+    int wallType = 0, wallSide = 0, wallCellX = 0, wallCellY = 0;
     int layer = startLayer;
     int done = 0;
     while (!done) {
@@ -293,7 +316,7 @@ static TR traceRayRM(float ox, float oy, float oz, float rx, float ry, float rz,
             float candidateZ = oz + rz * candidateT;
             float wh2 = type == 2 ? 0.5f : 1.0f;
             if (candidateZ >= 0.0f && candidateZ <= wh2) {
-                wallT = candidateT; wallType = type; wallSide = side;
+                wallT = candidateT; wallType = type; wallSide = side; wallCellX = mapX; wallCellY = mapY;
                 done = 1;
                 break;
             }
@@ -317,6 +340,7 @@ static TR traceRayRM(float ox, float oy, float oz, float rx, float ry, float rz,
         r.z = clamp(oz + rz * wallT, 0.0f, wallHeight);
         r.type = wallType;
         r.side = wallSide;
+        r.cellX = wallCellX; r.cellY = wallCellY;
         float wallU = wallSide == 0 ? r.y : r.x;
         wallU -= floor(wallU);
         if ((wallSide == 0 && rx < 0) || (wallSide == 1 && ry > 0)) wallU = 1.0f - wallU;
@@ -332,6 +356,7 @@ static TR traceRayRM(float ox, float oy, float oz, float rx, float ry, float rz,
         r.type = planeType;
         r.side = 0;
         r.isPlane = 1;
+        r.cellX = (int)floor(r.x); r.cellY = (int)floor(r.y);
     }
     r.dirX = rx; r.dirY = ry; r.dirZ = rz;
     return r;
@@ -342,6 +367,8 @@ static int shadeTraceRM(TR h, float light, int tinted, int sky, float skyTime, W
         int isFloor = h.type == -1;
         if (!isFloor && sky) return skyDirGpu(h.dirX, h.dirY, h.dirZ, skyTime);
         int color = isFloor ? sampleNearestRM(floorTex, flw, flh, h.x, h.y, RM_FLOOR_BASE) : sampleNearestRM(ceilTex, clw, clh, h.x, h.y, RM_CEIL_BASE);
+        color = decalColorRM(color, decalSlots, decalAtlas, atlasCount, meta, h.layer, (int)floor(h.x), (int)floor(h.y),
+                             isFloor ? 1 : 2, h.x, h.y);
         if (isFloor && tinted) color = tintStairsRM(color, h.x, h.y, h.layer, maps, meta);
         return applyBrightnessRM(color, clamp(1.0f - h.distance / light, 0.05f, 1.0f));
     }
@@ -354,6 +381,8 @@ static int shadeTraceRM(TR h, float light, int tinted, int sky, float skyTime, W
         int ty = min((int)((1.0f - h.wallV) * th), th - 1);
         color = finish ? finishTex[ty * tw + max(0, tx)] : wallTex[ty * tw + max(0, tx)];
     }
+    color = decalColorRM(color, decalSlots, decalAtlas, atlasCount, meta, h.layer, h.cellX, h.cellY,
+                         finish ? 3 : 0, h.wallU, 1.0f - h.wallV);
     float b = clamp(1.0f - h.distance / light, 0.03f, 1.0f);
     if (h.side == 1) b *= 0.85f;
     return applyBrightnessRM(color, b);
@@ -432,6 +461,7 @@ static void marchColumnRM(inout Col c, float px, float py, float ux, float uy, i
     s.layer = 0; s.hops = 0; s.hitKind = 0; s.exhausted = 0;
     c.segCount = 0; c.finCount = 0; c.exhausted = 0;
     c.wallDist = 3.402823466e+38f; c.exitD = 3.402823466e+38f; c.wallU = 0; c.wallSide = 0;
+    c.wallCellX = c.wallCellY = -1; c.wallLayer = 0;
     addSegRM(c, 0.0f, s);
     float dist = 0.0f;
     int inFinish = 0;
@@ -459,6 +489,7 @@ static void marchColumnRM(inout Col c, float px, float py, float ux, float uy, i
         if (dWall < RM_HIT && dist > RM_HIT && approaching) {
             resolveWallFaceRM(s, WORLDCALL);
             c.wallDist = dist; c.wallU = s.hitU; c.wallSide = s.hitSide;
+            c.wallCellX = s.hitCellX; c.wallCellY = s.hitCellY; c.wallLayer = s.layer;
             return;
         }
         if (dFinish < RM_HIT && dist > RM_HIT) {
@@ -466,6 +497,7 @@ static void marchColumnRM(inout Col c, float px, float py, float ux, float uy, i
                 resolveWallFaceRM(s, WORLDCALL);
                 int k = c.finCount++;
                 c.finDist[k] = dist; c.finU[k] = s.hitU; c.finSide[k] = s.hitSide;
+                c.finCellX[k] = s.hitCellX; c.finCellY[k] = s.hitCellY; c.finLayer[k] = s.layer;
             }
             inFinish = 1;
         } else inFinish = 0;
@@ -489,6 +521,7 @@ static int columnRowRM(inout Col c, inout RS rs, float z0, float sigma, float li
         float z = z0 + sigma * d;
         if (z <= 0.5f) {
             rs.hitKind = 1; rs.hitType = 2; rs.hitSide = c.finSide[k]; rs.hitU = c.finU[k];
+            rs.hitCellX = c.finCellX[k]; rs.hitCellY = c.finCellY[k]; rs.layer = c.finLayer[k];
             rs.hitDist = d * scale;
             rs.hitFrac = clamp((0.5f - z) / 0.5f, 0.0f, 0.999999f);
             return shadeMarchRM(rs, light, tinted, sky, skyTime, WORLDCALL, TEXCALL);
@@ -497,6 +530,7 @@ static int columnRowRM(inout Col c, inout RS rs, float z0, float sigma, float li
     if (c.wallDist < planeD && c.wallDist < c.exitD) {
         float z = z0 + sigma * c.wallDist;
         rs.hitKind = 1; rs.hitType = 1; rs.hitSide = c.wallSide; rs.hitU = c.wallU;
+        rs.hitCellX = c.wallCellX; rs.hitCellY = c.wallCellY; rs.layer = c.wallLayer;
         rs.hitDist = c.wallDist * scale;
         rs.hitFrac = clamp(1.0f - z, 0.0f, 0.999999f);
         return shadeMarchRM(rs, light, tinted, sky, skyTime, WORLDCALL, TEXCALL);
@@ -525,9 +559,11 @@ StructuredBuffer<int> wallTex : register(t6);
 StructuredBuffer<int> finishTex : register(t7);
 StructuredBuffer<int> floorTex : register(t8);
 StructuredBuffer<int> ceilTex : register(t9);
-StructuredBuffer<float> camX : register(t10);
-StructuredBuffer<float> dp : register(t11);
-StructuredBuffer<int> ip : register(t12);
+StructuredBuffer<int> decalSlots : register(t10);
+StructuredBuffer<int> decalAtlas : register(t11);
+StructuredBuffer<float> camX : register(t12);
+StructuredBuffer<float> dp : register(t13);
+StructuredBuffer<int> ip : register(t14);
 RWStructuredBuffer<int> outBuf : register(u0);
 // Shader parameters: DirectX reads cbuffer b0, Vulkan (dxc -spirv) reads 128 bytes of push constants.
 #ifdef __spirv__
@@ -545,7 +581,7 @@ cbuffer D3DParams : register(b0) { int4 ipv[4]; float4 dpv[3]; int4 rowTile; };
     int W = ip[0], H = ip[1], floors = ip[2], tinted = ip[3];
     int ww = ip[4], wh = ip[5], fw = ip[6], fh = ip[7], flw = ip[8], flh = ip[9], clw = ip[10], clh = ip[11];
     int mode = ip[12], maxSteps = ip[13];
-    int sky = ip[14]; float skyTime = dp[11];
+    int sky = ip[14], atlasCount = ip[15]; float skyTime = dp[11];
     if (x >= W) return;
     float playerX = dp[0], playerY = dp[1], camZ = dp[2];
     float dirX = dp[3], dirY = dp[4], planeLength = dp[5];

@@ -59,6 +59,46 @@ public record SpriteLayer(String name, boolean visible, double opacity, boolean 
     }
     //endregion
 
+    //region Pixel Grid
+    private static boolean whole(double value) { return Math.abs(value - Math.rint(value)) < 1e-9; }
+    public boolean isPlain() { return whole(rotation / 360.0) && scaleX == 1 && scaleY == 1; }
+    public SpriteLayer aligned() {
+        Point2D corner = toTexture(0, 0);
+        double dx = Math.rint(corner.getX()) - corner.getX(), dy = Math.rint(corner.getY()) - corner.getY();
+        if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) return this;
+        return withPosition(x + dx, y + dy);
+    }
+    public SpriteLayer withWholePixelScale() {
+        double newX = Math.copySign(Math.max(1, Math.rint(width * Math.abs(scaleX))) / width, scaleX);
+        double newY = Math.copySign(Math.max(1, Math.rint(height * Math.abs(scaleY))) / height, scaleY);
+        if (newX == scaleX && newY == scaleY) return this;
+        return withTransform(x, y, rotation, newX, newY);
+    }
+    public SpriteLayer baked(int textureWidth, int textureHeight) {
+        if (isPlain()) return rotation == 0 ? aligned() : withTransform(x, y, 0, 1, 1).aligned();
+        AffineTransform inverse;
+        try { inverse = transform().createInverse(); }
+        catch (NoninvertibleTransformException exception) { return this; }
+        Point2D[] corners = corners();
+        double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE;
+        for (Point2D corner : corners) { minX = Math.min(minX, corner.getX()); maxX = Math.max(maxX, corner.getX()); minY = Math.min(minY, corner.getY()); maxY = Math.max(maxY, corner.getY()); }
+        int x0 = (int) Math.floor(minX + 1e-9), y0 = (int) Math.floor(minY + 1e-9), x1 = (int) Math.ceil(maxX - 1e-9), y1 = (int) Math.ceil(maxY - 1e-9);
+        if (x1 - x0 > MAX_SIZE) { x0 = Math.max(x0, 0); x1 = Math.min(x1, Math.max(x0 + 1, textureWidth)); }
+        if (y1 - y0 > MAX_SIZE) { y0 = Math.max(y0, 0); y1 = Math.min(y1, Math.max(y0 + 1, textureHeight)); }
+        int w = Math.clamp(x1 - x0, 1, MAX_SIZE), h = Math.clamp(y1 - y0, 1, MAX_SIZE);
+        int[] out = new int[w * h];
+        double[] point = new double[2];
+        for (int py = 0; py < h; py++)
+            for (int px = 0; px < w; px++) {
+                point[0] = x0 + px + 0.5; point[1] = y0 + py + 0.5;
+                inverse.transform(point, 0, point, 0, 1);
+                int sx = (int) Math.floor(point[0]), sy = (int) Math.floor(point[1]);
+                if (sx >= 0 && sy >= 0 && sx < width && sy < height) out[py * w + px] = argb[sy * width + sx];
+            }
+        return new SpriteLayer(name, visible, opacity, false, w, h, out, x0 + w / 2.0, y0 + h / 2.0, 0, 1, 1);
+    }
+    //endregion
+
     //region Copies
     public SpriteLayer withName(String value) { return new SpriteLayer(value, visible, opacity, smooth, width, height, argb, x, y, rotation, scaleX, scaleY); }
     public SpriteLayer withVisible(boolean value) { return new SpriteLayer(name, value, opacity, smooth, width, height, argb, x, y, rotation, scaleX, scaleY); }
